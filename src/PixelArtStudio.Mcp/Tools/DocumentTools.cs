@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
+using PixelArtStudio.Core.Drawing;
 using PixelArtStudio.Core.IO;
 using PixelArtStudio.Core.Model;
 using static PixelArtStudio.Mcp.Tools.ToolHelpers;
@@ -14,10 +15,20 @@ public sealed class DocumentTools(IStudioSession session)
     public const int MaxNewFrames = 256;
 
     [McpServerTool(Name = "get_state", ReadOnly = true)]
-    [Description("Returns the open sprite: size, name, file path, unsaved flag, active frame and layer, layers (bottom first), frame durations, palette (index = slot) and colour cycles.")]
+    [Description("Returns the open sprite: size, name, file path, unsaved flag, active frame and layer, layers (bottom first, with lock, " +
+                 "blend mode, group and reference flag), groups, frame durations, tags, linked cels (frames sharing one cel per layer), " +
+                 "palette (index = slot), colour cycles (layers: null for every layer; pixels_in_cycle: pixels of the active frame showing the cycle's colours) and cycle warnings.")]
     public Task<string> GetState() => session.RunAsync(e =>
     {
         var doc = e.Document;
+        var links = new List<object>();
+        for (int l = 0; l < doc.Layers.Count; l++)
+        {
+            foreach (var shared in Enumerable.Range(0, doc.Frames.Count).GroupBy(f => doc.GetCel(f, l), ReferenceEqualityComparer.Instance))
+                if (shared.Count() > 1) links.Add(new { Layer = l, Frames = shared.ToList() });
+        }
+        var slotCounts = ColorCycleMap.BuildSlotLookup(doc.Palette, doc.Cycles)
+            .Count(Compositor.Flatten(doc, e.ActiveFrame, includeReference: false).Pixels);
         return Json(new
         {
             Name = e.DocumentName,
@@ -27,10 +38,18 @@ public sealed class DocumentTools(IStudioSession session)
             doc.Height,
             ActiveFrame = e.ActiveFrame,
             ActiveLayer = e.ActiveLayer,
-            Layers = doc.Layers.Select((l, i) => new { Index = i, l.Name, l.Visible, l.Opacity }),
+            Layers = doc.Layers.Select((l, i) => new
+            {
+                Index = i, l.Name, l.Visible, l.Opacity, l.Locked, Blend = l.Blend.ToString().ToLowerInvariant(), l.Group, Reference = l.IsReference,
+            }),
+            Groups = doc.Groups.Select(g => new { g.Name, g.Visible, g.Opacity }),
             Frames = doc.Frames.Select((f, i) => new { Index = i, f.DurationMs }),
+            Tags = doc.Tags.Select(t => new { t.Name, FirstFrame = t.First, LastFrame = t.Last }),
+            Links = links,
+            DistinctCels = doc.DistinctCels().Count(),
             Palette = doc.Palette.Colors.Select(ColorUtil.ToHex),
-            Cycles = doc.Cycles.Select((c, i) => new { Index = i, c.Name, c.First, c.Last, c.StepMs, c.Reverse, c.Enabled }),
+            Cycles = doc.Cycles.Select((c, i) => new { Index = i, c.Name, c.First, c.Last, c.StepMs, c.Reverse, c.Enabled, c.PingPong, c.Offset, Interpolation = c.Interpolation.ToString().ToLowerInvariant(), c.SubSteps, c.Layers, PixelsInCycle = slotCounts[i].Sum() }),
+            CycleWarnings = doc.CycleWarnings().Select(w => w.Message),
         });
     });
 
@@ -81,7 +100,7 @@ public sealed class DocumentTools(IStudioSession session)
             RefuseIfDirty(e, discard_changes);
             e.ReplaceDocument(doc, isProject ? path : null, Path.GetFileNameWithoutExtension(path));
             return $"Opened {path}: {doc.Width}x{doc.Height}, {doc.Frames.Count} frame(s), {doc.Layers.Count} layer(s)." +
-                   (isProject ? "" : " It is an unsaved sprite until you save it as .pxs.");
+                   (isProject ? "" : " It is an unsaved sprite until you save it as .pxs.") + CycleWarningText(doc);
         });
     }
 
@@ -101,39 +120,58 @@ public sealed class DocumentTools(IStudioSession session)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw new McpException($"Could not save {target}: {ex.Message}", ex);
+                throw new McpException($"Could not save {target}: {ex.Message} The previous file was not changed.", ex);
             }
             return $"Saved {target}";
         });
 
     [McpServerTool(Name = "export")]
-    [Description("Exports the flattened sprite (visible layers) to image files and returns the files written.")]
+    [Description("Exports the flattened sprite (visible layers; reference layers are left out) to image files and returns the files " +
+                 "written. Multi-frame formats also report the loop length and image count. ico writes a Windows icon with several " +
+                 "sizes from the current frame (whole-number ratios stay sharp); ico_own_frames gives a size its own hand-drawn frame. " +
+                 "tag exports one tag's frames; split_by_tags writes one file per tag (sprite sheets: one row per tag).")]
     public async Task<string> Export(
-        [Description("Absolute output path. For png_sequence, files are named <name>_0001.png and so on next to it.")] string path,
-        [Description("One of: png, bmp (one frame), png_sequence, sprite_sheet, gif, apng, webp (animated).")] string format,
-        [Description("Integer nearest-neighbour upscale, 1-16.")] int scale = 1,
-        [Description("Frame for png/bmp. Default: the active frame.")] int? frame = null,
+        [Description("Absolute output path. For png_sequence, files are named <name>_0001.png and so on next to it; with split_by_tags, <name>_<tag>.")] string path,
+        [Description("One of: png, bmp, ico (one frame), png_sequence, sprite_sheet, gif, apng, webp (animated).")] string format,
+        [Description("Integer nearest-neighbour upscale, 1-16. Not used by ico.")] int scale = 1,
+        [Description("Frame for png, bmp and ico. Default: the active frame.")] int? frame = null,
         [Description("First frame of the range for multi-frame formats. Default: 0.")] int? first_frame = null,
         [Description("Last frame of the range (inclusive). Default: the last frame.")] int? last_frame = null,
         [Description("sprite_sheet columns; 0 means one row.")] int columns = 0,
         [Description("Animated formats: loop forever (true) or play once.")] bool loop = true,
-        [Description("sprite_sheet: also write a .json file with frame rectangles and durations.")] bool write_json = false,
-        [Description("Multi-frame formats: render colour cycling into the output (an image per cycle step, over one full loop).")] bool bake_cycles = false)
+        [Description("sprite_sheet: also write a .json file with frame rectangles, durations and tags.")] bool write_json = false,
+        [Description("Multi-frame formats: render colour cycling into the output (an image per cycle step, over one full loop).")] bool bake_cycles = false,
+        [Description("ico: sizes in px, 1-256. Default [16, 24, 32, 48, 64, 256].")] int[]? ico_sizes = null,
+        [Description("ico: sizes drawn in their own frame, e.g. {\"16\": 1}: the 16 px icon is the top-left 16x16 of frame 1.")] Dictionary<string, int>? ico_own_frames = null,
+        [Description("Multi-frame formats: export only this tag's frames (instead of first_frame/last_frame).")] string? tag = null,
+        [Description("Multi-frame formats: one output per tag.")] bool split_by_tags = false)
     {
         CheckAbsolute(path);
         var exportFormat = format.Trim().ToLowerInvariant() switch
         {
             "png" => ExportFormat.Png,
             "bmp" => ExportFormat.Bmp,
+            "ico" => ExportFormat.Ico,
             "png_sequence" => ExportFormat.PngSequence,
             "sprite_sheet" => ExportFormat.SpriteSheet,
             "gif" => ExportFormat.Gif,
             "apng" => ExportFormat.Apng,
             "webp" => ExportFormat.WebP,
-            _ => throw new McpException($"format '{format}' is not valid; use png, bmp, png_sequence, sprite_sheet, gif, apng or webp."),
+            _ => throw new McpException($"format '{format}' is not valid; use png, bmp, ico, png_sequence, sprite_sheet, gif, apng or webp."),
         };
         if (scale < 1 || scale > ImageExporter.MaxScale) throw new McpException($"scale must be 1 to {ImageExporter.MaxScale} (got {scale}).");
         if (columns < 0) throw new McpException($"columns must be 0 or more (got {columns}).");
+        if (tag != null && split_by_tags) throw new McpException("Pass either tag or split_by_tags, not both.");
+        var sizes = (ico_sizes ?? IcoExporter.DefaultSizes).Distinct().ToList();
+        if (sizes.Count == 0 || sizes.Any(s => s < 1 || s > IcoExporter.MaxSize)) throw new McpException($"ico_sizes must be 1 to {IcoExporter.MaxSize}.");
+        var ownFrames = new Dictionary<int, int>();
+        foreach (var (key, value) in ico_own_frames ?? [])
+        {
+            if (!int.TryParse(key, out int size) || size < 1 || size > IcoExporter.MaxSize)
+                throw new McpException($"ico_own_frames key '{key}' must be an icon size from 1 to {IcoExporter.MaxSize}.");
+            ownFrames[size] = value;
+            if (!sizes.Contains(size)) sizes.Add(size);
+        }
         string? dir = Path.GetDirectoryName(path);
         if (dir == null || !Directory.Exists(dir)) throw new McpException($"The folder '{dir}' does not exist.");
 
@@ -143,6 +181,9 @@ public sealed class DocumentTools(IStudioSession session)
             int first = CheckIndex(first_frame ?? 0, count, "first_frame");
             int last = CheckIndex(last_frame ?? count - 1, count, "last_frame");
             if (last < first) throw new McpException($"last_frame {last} is before first_frame {first}.");
+            if (tag != null && e.Document.FindTag(tag) == null)
+                throw new McpException($"There is no tag named '{tag}'. Tags: {string.Join(", ", e.Document.Tags.Select(t => t.Name).DefaultIfEmpty("none"))}.");
+            foreach (var (size, own) in ownFrames) CheckIndex(own, count, $"ico_own_frames[{size}]");
             var opts = new ExportOptions
             {
                 Format = exportFormat,
@@ -154,6 +195,10 @@ public sealed class DocumentTools(IStudioSession session)
                 Loop = loop,
                 WriteJson = write_json,
                 BakeCycles = bake_cycles,
+                IcoSizes = sizes,
+                IcoOwnFrames = ownFrames,
+                Tag = tag,
+                SplitByTags = split_by_tags,
             };
             return (e.Document.Clone(), opts);
         });
@@ -165,15 +210,36 @@ public sealed class DocumentTools(IStudioSession session)
                 var written = ImageExporter.Export(doc, path, options, out bool cut);
                 return (written, cut);
             });
-            string note = truncated
-                ? $"\nThe colour cycling loop was longer than {Core.Drawing.CycleTimeline.MaxLoopMs / 1000} s or {Core.Drawing.CycleTimeline.MaxSegments} images, so it was cut short and will not loop seamlessly."
-                : "";
-            return "Exported:\n" + string.Join("\n", files) + note;
+            return "Exported:\n" + string.Join("\n", files) + TimingNote(doc, options, truncated);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
             throw new McpException($"Export failed: {ex.Message}", ex);
         }
+    }
+
+    /// <summary>The loop length and image count of a multi-frame export, and a note when baked cycling was cut short.</summary>
+    private static string TimingNote(SpriteDocument doc, ExportOptions options, bool truncated)
+    {
+        if (!ImageExporter.IsMultiFrame(options.Format)) return "";
+        var ranges = options.SplitByTags && doc.Tags.Count > 0
+            ? doc.Tags.Select(t => (t.Name, t.First, t.Last)).ToList()
+            : [("", ImageExporter.FrameRange(doc, options).First, ImageExporter.FrameRange(doc, options).Last)];
+        var lines = ranges.Select(r =>
+        {
+            bool bake = options.BakeCycles && doc.Cycles.Any(c => c.Enabled);
+            long loop = 0;
+            for (int f = r.Item2; f <= r.Item3; f++) loop += doc.Frames[f].DurationMs;
+            int images = r.Item3 - r.Item2 + 1;
+            if (bake) (loop, images, _) = CycleTimeline.Describe(doc, r.Item2, r.Item3);
+            string label = r.Item1.Length > 0 ? $"{r.Item1}: " : "";
+            return $"{label}loop {loop} ms, {images} image(s){(bake ? " (colour cycling baked)" : "")}.";
+        });
+        string note = "\n" + string.Join("\n", lines);
+        if (truncated)
+            note += $"\nThe colour cycling loop was longer than {CycleTimeline.MaxLoopMs / 1000} s or {CycleTimeline.MaxSegments} images, " +
+                    "so it was cut short and will not loop seamlessly. Retime the cycles so their loops line up.";
+        return note;
     }
 
     [McpServerTool(Name = "set_active")]

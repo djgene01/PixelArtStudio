@@ -57,9 +57,43 @@ public sealed class DialogService
         return dialog.ShowDialog() == true ? (dialog.FrameWidth, dialog.FrameHeight, dialog.DurationMs, dialog.SkipEmpty) : null;
     }
 
-    public ExportOptions? AskExport(int frameCount, int currentFrame, bool hasCycles)
+    public ExportOptions? AskExport(int frameCount, int currentFrame, bool hasCycles, IReadOnlyList<(string Name, int First, int Last)> tags,
+        Func<int, int, (long FullLoopMs, int Images, bool Truncated)> describe)
     {
-        var dialog = new ExportDialog(frameCount, currentFrame, hasCycles) { Owner = Owner };
+        var dialog = new ExportDialog(frameCount, currentFrame, hasCycles, tags, describe) { Owner = Owner };
         return dialog.ShowDialog() == true ? dialog.Options : null;
+    }
+
+    public (uint Color, bool Inner, bool Corners, bool AllFrames)? AskOutline(string colorHex)
+    {
+        var dialog = new EffectDialog(shadow: false, colorHex) { Owner = Owner };
+        return dialog.ShowDialog() == true ? (dialog.Color, dialog.Inner, dialog.Corners, dialog.AllFrames) : null;
+    }
+
+    public (uint Color, int Dx, int Dy, bool AllFrames)? AskShadow(string colorHex)
+    {
+        var dialog = new EffectDialog(shadow: true, colorHex) { Owner = Owner };
+        return dialog.ShowDialog() == true ? (dialog.Color, dialog.Dx, dialog.Dy, dialog.AllFrames) : null;
+    }
+
+    /// <summary>Asks for a tag name and a 1-based frame range.</summary>
+    public (string Name, int First, int Last)? AskTag(string name, int first, int last, int frameCount)
+    {
+        var dialog = new TagDialog(name, first, last, frameCount) { Owner = Owner };
+        return dialog.ShowDialog() == true ? (dialog.TagName, dialog.First, dialog.Last) : null;
+    }
+
+    /// <summary>Asks where to tween the active layer to; the frame is 1-based.</summary>
+    public (int ToFrame, int Dx, int Dy, Easing Easing, bool AddMissingFrames)? AskTween(int toFrame)
+    {
+        var dialog = new TweenDialog(toFrame) { Owner = Owner };
+        return dialog.ShowDialog() == true ? (dialog.ToFrame, dialog.Dx, dialog.Dy, dialog.Easing, dialog.AddMissingFrames) : null;
+    }
+
+    /// <summary>Asks how the drawn bones should sway; <paramref name="suggestedPeriodMs"/> pre-fills the loop length.</summary>
+    public WindSettings? AskWind(int suggestedPeriodMs, string periodHint)
+    {
+        var dialog = new WindDialog(suggestedPeriodMs, periodHint) { Owner = Owner };
+        return dialog.ShowDialog() == true ? dialog.Settings : null;
     }
 }

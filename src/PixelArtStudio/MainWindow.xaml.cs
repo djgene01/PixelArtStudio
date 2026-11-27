@@ -57,6 +57,14 @@ public partial class MainWindow : Window
         if (sender is ListBoxItem item) item.IsSelected = true;
     }
 
+    /// <summary>Hovering a cycle row limits the slot view to that cycle.</summary>
+    private void OnCycleRowMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: CycleViewModel cycle }) _vm.SlotViewCycle = cycle.Index;
+    }
+
+    private void OnCycleRowMouseLeave(object sender, MouseEventArgs e) => _vm.SlotViewCycle = -1;
+
     private void OnCanvasScrollerSizeChanged(object sender, SizeChangedEventArgs e) => UpdateViewportSize();
 
     private void UpdateViewportSize() => _vm.ViewportSize = new Size(CanvasScroller.ActualWidth, CanvasScroller.ActualHeight);
@@ -131,6 +139,10 @@ public partial class MainWindow : Window
                 _ => null,
             };
         }
+        else if (modifiers == ModifierKeys.Shift && key == Key.F6)
+        {
+            command = _vm.ToggleCycleSlotsCommand;
+        }
         else if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
             command = key switch
@@ -152,6 +164,10 @@ public partial class MainWindow : Window
                 Key.U => ToolKind.Rectangle,
                 Key.O => ToolKind.Ellipse,
                 Key.M => ToolKind.Select,
+                Key.H => ToolKind.Dither,
+                Key.D => ToolKind.Gradient,
+                Key.T => ToolKind.Text,
+                Key.W => ToolKind.Flow,
                 _ => null,
             };
             if (tool is { } t)
@@ -177,7 +193,31 @@ public partial class MainWindow : Window
                 return;
             }
 
-            command = key switch
+            // The flow tool's guides: Backspace removes the last, Esc clears them, Enter fills along them.
+            if (_vm.CurrentTool == ToolKind.Flow && _vm.FlowStrokes.Count > 0)
+            {
+                command = key switch
+                {
+                    Key.Back => _vm.RemoveLastFlowStrokeCommand,
+                    Key.Escape => _vm.ClearFlowStrokesCommand,
+                    Key.Enter => _vm.ApplyFlowFillCommand,
+                    _ => null,
+                };
+            }
+
+            // The bone tool's bones: Backspace removes the last, Esc clears them, Enter bakes the sway.
+            if (_vm.CurrentTool == ToolKind.Bone && _vm.BoneStrokes.Count > 0)
+            {
+                command = key switch
+                {
+                    Key.Back => _vm.RemoveLastBoneCommand,
+                    Key.Escape => _vm.ClearBonesCommand,
+                    Key.Enter => _vm.BakeWindSwayCommand,
+                    _ => null,
+                };
+            }
+
+            command ??= key switch
             {
                 Key.P or Key.F5 => _vm.TogglePlayCommand,
                 Key.F6 => _vm.ToggleCyclePreviewCommand,

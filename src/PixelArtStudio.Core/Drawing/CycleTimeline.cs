@@ -25,14 +25,11 @@ public static class CycleTimeline
         for (int i = 1; i < frames.Count; i++) starts[i] = starts[i - 1] + durations[i - 1];
         long frameLoop = starts[^1] + durations[^1];
 
-        var steps = ColorCycleMap.StepsAt(doc.Palette, doc.Cycles, 0);
-        var active = doc.Cycles.Where((_, i) => steps[i] >= 0).ToList();
+        var active = ActiveCycles(doc);
         if (active.Count == 0)
             return frames.Select((f, i) => new CycleSegment(f, starts[i], durations[i])).ToList();
 
-        long loop = 1;
-        foreach (var c in active) loop = Lcm(loop, (long)c.StepMs * c.Length);
-        if (frames.Count > 1) loop = Lcm(loop, frameLoop);
+        long loop = FullLoop(active, frames.Count, frameLoop, MaxLoopMs + 1);
         if (loop > MaxLoopMs)
         {
             loop = MaxLoopMs;
@@ -47,7 +44,20 @@ public static class CycleTimeline
                 if (rep + s < loop) boundaries.Add(rep + s);
         }
         foreach (var c in active)
-            for (long t = 0; t < loop; t += c.StepMs) boundaries.Add(t);
+        {
+            // A cycle changes at the first millisecond t with t x quanta >= j x StepMs (see ColorCycle.PhaseAt);
+            // sub-steps closer than MinSegmentMs to the last kept one are skipped.
+            int quanta = c.Quanta;
+            long last = -MinSegmentMs;
+            for (long j = 0; ; j++)
+            {
+                long t = (j * c.StepMs + quanta - 1) / quanta;
+                if (t >= loop) break;
+                if (t - last < MinSegmentMs) continue;
+                boundaries.Add(t);
+                last = t;
+            }
+        }
         boundaries.Add(0);
 
         var times = boundaries.ToList();
@@ -72,6 +82,36 @@ public static class CycleTimeline
         return segments;
     }
 
+    /// <summary>
+    /// What a baked export of the range would produce: the full loop length (before the <see cref="MaxLoopMs"/> cut,
+    /// saturating at <see cref="long.MaxValue"/>), the number of images <see cref="Build"/> makes, and whether it is cut short.
+    /// Without enabled cycles the loop is just the frames.
+    /// </summary>
+    public static (long FullLoopMs, int Images, bool Truncated) Describe(SpriteDocument doc, int firstFrame, int lastFrame)
+    {
+        var segments = Build(doc, firstFrame, lastFrame, out bool truncated);
+        long frameLoop = 0;
+        for (int f = firstFrame; f <= lastFrame; f++) frameLoop += doc.Frames[f].DurationMs;
+        var active = ActiveCycles(doc);
+        long full = active.Count == 0 ? frameLoop : FullLoop(active, lastFrame - firstFrame + 1, frameLoop, long.MaxValue);
+        return (full, segments.Count, truncated);
+    }
+
+    private static List<ColorCycle> ActiveCycles(SpriteDocument doc)
+    {
+        var steps = ColorCycleMap.StepsAt(doc.Palette, doc.Cycles, 0);
+        return doc.Cycles.Where((_, i) => steps[i] >= 0).ToList();
+    }
+
+    /// <summary>Least common multiple of every cycle's period and the frame loop, saturating at <paramref name="cap"/>.</summary>
+    private static long FullLoop(List<ColorCycle> active, int frameCount, long frameLoop, long cap)
+    {
+        long loop = 1;
+        foreach (var c in active) loop = Lcm(loop, (long)c.StepMs * c.PeriodSteps, cap);
+        if (frameCount > 1) loop = Lcm(loop, frameLoop, cap);
+        return loop;
+    }
+
     private static int FrameAt(long[] starts, long t)
     {
         int index = Array.BinarySearch(starts, t);
@@ -84,6 +124,11 @@ public static class CycleTimeline
         return a;
     }
 
-    /// <summary>Least common multiple, saturating just above <see cref="MaxLoopMs"/> so it cannot overflow.</summary>
-    private static long Lcm(long a, long b) => Math.Min(a / Gcd(a, b) * b, MaxLoopMs + 1);
+    /// <summary>Least common multiple, saturating at <paramref name="cap"/> so it cannot overflow.</summary>
+    private static long Lcm(long a, long b, long cap)
+    {
+        if (a >= cap || b >= cap) return cap;
+        long factor = a / Gcd(a, b);
+        return factor > cap / b ? cap : Math.Min(factor * b, cap);
+    }
 }

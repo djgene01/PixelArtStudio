@@ -2,19 +2,27 @@ using PixelArtStudio.Core.Model;
 
 namespace PixelArtStudio.Core.History;
 
-/// <summary>The non-pixel state of a document: palette, colour cycles, layer properties and frame durations.</summary>
+/// <summary>
+/// The non-pixel state of a document: palette, colour cycles, layer properties, groups, tags and frame durations.
+/// </summary>
 public sealed class DocumentMeta
 {
     private Palette _palette = new();
     private List<ColorCycle> _cycles = [];
-    private List<(string Name, bool Visible, double Opacity)> _layers = [];
+    private List<Layer> _layers = [];
+    private List<LayerGroup> _groups = [];
+    private List<FrameTag> _tags = [];
+    private List<WindRig> _windRigs = [];
     private List<int> _durations = [];
 
     public static DocumentMeta Capture(SpriteDocument doc) => new()
     {
         _palette = doc.Palette.Clone(),
         _cycles = doc.Cycles.Select(c => c.Clone()).ToList(),
-        _layers = doc.Layers.Select(l => (l.Name, l.Visible, l.Opacity)).ToList(),
+        _layers = doc.Layers.Select(l => l.Clone()).ToList(),
+        _groups = doc.Groups.Select(g => g.Clone()).ToList(),
+        _tags = doc.Tags.Select(t => t.Clone()).ToList(),
+        _windRigs = doc.WindRigs.Select(r => r.Clone()).ToList(),
         _durations = doc.Frames.Select(f => f.DurationMs).ToList(),
     };
 
@@ -24,16 +32,29 @@ public sealed class DocumentMeta
         doc.Palette = _palette.Clone();
         doc.Cycles.Clear();
         doc.Cycles.AddRange(_cycles.Select(c => c.Clone()));
+        doc.Groups.Clear();
+        doc.Groups.AddRange(_groups.Select(g => g.Clone()));
+        doc.Tags.Clear();
+        doc.Tags.AddRange(_tags.Select(t => t.Clone()));
+        doc.WindRigs.Clear();
+        doc.WindRigs.AddRange(_windRigs.Select(r => r.Clone()));
         for (int i = 0; i < Math.Min(_layers.Count, doc.Layers.Count); i++)
         {
-            var layer = doc.Layers[i];
-            (layer.Name, layer.Visible, layer.Opacity) = _layers[i];
+            var (layer, saved) = (doc.Layers[i], _layers[i]);
+            layer.Name = saved.Name;
+            layer.Visible = saved.Visible;
+            layer.Opacity = saved.Opacity;
+            layer.Locked = saved.Locked;
+            layer.Blend = saved.Blend;
+            layer.Group = saved.Group;
+            layer.IsReference = saved.IsReference;
         }
         for (int i = 0; i < Math.Min(_durations.Count, doc.Frames.Count); i++)
             doc.Frames[i].DurationMs = _durations[i];
     }
 
-    internal long SizeBytes => 256 + _palette.Colors.Count * sizeof(uint) + _cycles.Count * 64 + _layers.Count * 64 + _durations.Count * sizeof(int);
+    internal long SizeBytes => 256 + _palette.Colors.Count * sizeof(uint) + _cycles.Count * 64 + _layers.Count * 96 +
+                               _groups.Count * 64 + _tags.Count * 64 + _windRigs.Sum(r => 96 + r.Bones.Sum(b => 48 + b.Points.Count * 16)) + _durations.Count * sizeof(int);
 }
 
 /// <summary>An undo step for changes that touch no pixels, so no cels are copied.</summary>

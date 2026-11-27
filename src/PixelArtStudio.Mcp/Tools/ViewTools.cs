@@ -20,7 +20,8 @@ public sealed class ViewTools(IStudioSession session)
 
     [McpServerTool(Name = "view_frame", ReadOnly = true)]
     [Description("Returns a PNG of one frame (all visible layers, or one layer) scaled up with nearest-neighbour so you can check your work. " +
-                 "For big sprites pass a region (x, y, width, height) to see detail; a view over 2048 px is shrunk to fit.")]
+                 "For big sprites pass a region (x, y, width, height) to see detail; a view over 2048 px is shrunk to fit. " +
+                 "overlay slots shows which pixels belong to colour cycles (the pixels stay put, only their colours rotate) and counts them per slot.")]
     public async Task<IEnumerable<ContentBlock>> ViewFrame(
         [Description("Frame index. Default: the active frame.")] int? frame = null,
         [Description("Layer index to view one layer alone. Default: all visible layers.")] int? layer = null,
@@ -30,19 +31,32 @@ public sealed class ViewTools(IStudioSession session)
         [Description("Region left column. Default 0.")] int? x = null,
         [Description("Region top row. Default 0.")] int? y = null,
         [Description("Region width. Default: to the right edge.")] int? width = null,
-        [Description("Region height. Default: to the bottom edge.")] int? height = null)
+        [Description("Region height. Default: to the bottom edge.")] int? height = null,
+        [Description("none (default), slots (cycle pixels marked purple, the rest dimmed) or slot_hues (one hue per slot).")] string overlay = "none",
+        [Description("With an overlay, mark only this cycle (index). Default: every cycle.")] int? cycle = null,
+        [Description("Append a row of each cycle's slot colours as rotated at cycle_time_ms (0 when not given).")] bool swatch_strip = false)
     {
         uint? back = background == null ? null : Color(background, "background");
         if (scale is < 1 or > MaxScale) throw new McpException($"scale must be 1 to {MaxScale} (got {scale}).");
         if (cycle_time_ms is < 0) throw new McpException($"cycle_time_ms must be 0 or more (got {cycle_time_ms}).");
         bool hasRegion = x != null || y != null || width != null || height != null;
+        bool? perSlotHue = overlay.ToLowerInvariant() switch
+        {
+            "none" => null,
+            "slots" => false,
+            "slot_hues" => true,
+            _ => throw new McpException($"overlay must be none, slots or slot_hues (got '{overlay}')."),
+        };
 
-        var (pixels, label, region) = await session.RunAsync(e =>
+        var (pixels, label, region, strip) = await session.RunAsync(e =>
         {
             var doc = e.Document;
             int f = Frame(e, frame);
-            var cycle = cycle_time_ms is { } t ? ColorCycleMap.Build(doc.Palette, doc.Cycles, t) : null;
-            var rect = doc.NewCel().Bounds;
+            if (cycle is { } ci && (ci < 0 || ci >= doc.Cycles.Count))
+                throw new McpException($"cycle {ci} does not exist (the document has {doc.Cycles.Count} cycle(s)).");
+            var lookup = perSlotHue != null ? ColorCycleMap.BuildSlotLookup(doc.Palette, doc.Cycles) : null;
+            var map = lookup != null ? null : cycle_time_ms is { } t ? ColorCycleMap.Build(doc.Palette, doc.Cycles, t) : null;
+            var rect = new RectI(0, 0, doc.Width, doc.Height);
             if (hasRegion)
             {
                 int rx = x ?? 0, ry = y ?? 0;
@@ -60,25 +74,25 @@ public sealed class ViewTools(IStudioSession session)
                 int l = Layer(e, requested);
                 what = $"Frame {f}, {LayerLabel(e, l)}";
                 result = Selection.Extract(doc.GetCel(f, l), rect);
-                if (cycle != null)
-                    for (int i = 0; i < result.Pixels.Length; i++) result.Pixels[i] = cycle.Map(result.Pixels[i]);
+                if (map?.ForLayer(l) is { } layerMap)
+                    for (int i = 0; i < result.Pixels.Length; i++)
+                        result.Pixels[i] = layerMap.MapAt(result.Pixels[i], rect.X + i % result.Width, rect.Y + i / result.Width);
             }
             else
             {
                 what = $"Frame {f} of {doc.Frames.Count}, all visible layers";
-                if (!hasRegion && Math.Max(doc.Width, doc.Height) > MaxImageSize)
-                {
-                    result = Compositor.FlattenScaled(doc, f, MaxImageSize, cycle);
-                }
-                else
-                {
-                    var full = new PixelBuffer(doc.Width, doc.Height);
-                    Compositor.FlattenInto(full, doc, f, rect, cycle: cycle);
-                    result = hasRegion ? Selection.Extract(full, rect) : full;
-                }
+                result = !hasRegion && Math.Max(doc.Width, doc.Height) > MaxImageSize
+                    ? Compositor.FlattenScaled(doc, f, MaxImageSize, map, includeReference: false)
+                    : Compositor.FlattenRegion(doc, f, rect, map, includeReference: false);
             }
-            if (cycle_time_ms is { } ms) what += $", colour cycling at {ms} ms";
-            return (result, what, rect);
+            if (lookup != null)
+            {
+                what += $", {(perSlotHue == true ? "slot hues" : "cycle slots")} overlay" + SlotCountText(doc, lookup.Count(result.Pixels), cycle);
+                Compositor.ApplySlotOverlay(result.Pixels, lookup, cycle ?? -1, perSlotHue == true);
+            }
+            else if (cycle_time_ms is { } ms) what += $", colour cycling at {ms} ms";
+            var swatches = swatch_strip ? SwatchRows(doc, cycle_time_ms ?? 0) : null;
+            return (result, what, rect, swatches);
         });
 
         int shrink = 1;
@@ -94,11 +108,16 @@ public sealed class ViewTools(IStudioSession session)
 
         int longSide = Math.Max(pixels.Width, pixels.Height);
         int factor = shrink > 1 ? 1 : ChooseScale(scale, longSide, TargetFrameSize);
-        byte[] png = await Task.Run(() => EncodePng(Compositor.Scale(back is { } b ? OnBackground(pixels, b) : pixels, factor)));
+        byte[] png = await Task.Run(() =>
+        {
+            var image = Compositor.Scale(back is { } b ? OnBackground(pixels, b) : pixels, factor);
+            return EncodePng(strip is { Count: > 0 } ? AppendStrip(image, strip) : image);
+        });
         string where = hasRegion ? $" region ({region.X}, {region.Y}) {region.Width}x{region.Height} px" : $" {region.Width}x{region.Height} px";
         string shown = shrink > 1
             ? $"shrunk to 1/{shrink} ({pixels.Width}x{pixels.Height}) to fit {MaxImageSize} px; pass x, y, width and height to see detail"
             : $"shown at {factor}x";
+        if (strip is { Count: > 0 }) shown += $"; swatch strip below (one row per cycle, at {cycle_time_ms ?? 0} ms)";
         return
         [
             new TextContentBlock { Text = $"{label}:{where} {shown}." },
@@ -118,7 +137,7 @@ public sealed class ViewTools(IStudioSession session)
         var (frames, durations) = await session.RunAsync(e =>
         {
             var doc = e.Document;
-            var flat = Enumerable.Range(0, doc.Frames.Count).Select(f => Compositor.Flatten(doc, f)).ToList();
+            var flat = Enumerable.Range(0, doc.Frames.Count).Select(f => Compositor.Flatten(doc, f, includeReference: false)).ToList();
             return (flat, doc.Frames.Select(f => f.DurationMs).ToList());
         });
 
@@ -146,6 +165,57 @@ public sealed class ViewTools(IStudioSession session)
             },
             ImageContentBlock.FromBytes(png, "image/png"),
         ];
+    }
+
+    public const int SwatchSize = 16;
+
+    /// <summary>The per-slot pixel counts as text, for every cycle or only <paramref name="only"/>.</summary>
+    private static string SlotCountText(SpriteDocument doc, int[][] counts, int? only)
+    {
+        var parts = new List<string>();
+        for (int i = 0; i < counts.Length; i++)
+        {
+            if (only is { } o && o != i) continue;
+            var c = doc.Cycles[i];
+            parts.Add(counts[i].Length == 0
+                ? $"cycle {i} '{c.Name}': not active"
+                : $"cycle {i} '{c.Name}': {counts[i].Sum()} px (slots {string.Join(", ", counts[i].Select((n, k) => $"{c.First + k}: {n}"))})");
+        }
+        return parts.Count == 0 ? " (no cycles)" : " (" + string.Join("; ", parts) + ")";
+    }
+
+    /// <summary>For each active cycle, its slot colours as shown at <paramref name="timeMs"/>.</summary>
+    private static List<uint[]> SwatchRows(SpriteDocument doc, int timeMs)
+    {
+        var map = ColorCycleMap.Build(doc.Palette, doc.Cycles, timeMs);
+        var lookup = ColorCycleMap.BuildSlotLookup(doc.Palette, doc.Cycles);
+        var rows = new List<uint[]>();
+        for (int i = 0; i < doc.Cycles.Count; i++)
+        {
+            var c = doc.Cycles[i];
+            if (lookup.LengthOf(i) == 0) continue;
+            rows.Add(Enumerable.Range(c.First, c.Length).Select(s => map?.Map(doc.Palette.Colors[s]) ?? doc.Palette.Colors[s]).ToArray());
+        }
+        return rows;
+    }
+
+    /// <summary>The image with a row of <see cref="SwatchSize"/> px swatches per cycle appended below.</summary>
+    private static PixelBuffer AppendStrip(PixelBuffer image, List<uint[]> rows)
+    {
+        int width = Math.Min(MaxImageSize, Math.Max(image.Width, rows.Max(r => r.Length) * SwatchSize));
+        var result = new PixelBuffer(width, image.Height + rows.Count * SwatchSize);
+        for (int y = 0; y < image.Height; y++)
+            Array.Copy(image.Pixels, y * image.Width, result.Pixels, y * width, image.Width);
+        for (int r = 0; r < rows.Count; r++)
+        for (int y = 0; y < SwatchSize; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int k = x / SwatchSize;
+            bool edge = x % SwatchSize == SwatchSize - 1 || y == SwatchSize - 1;
+            if (k < rows[r].Length)
+                result.Pixels[(image.Height + r * SwatchSize + y) * width + x] = edge ? 0xFF000000 : rows[r][k] | 0xFF000000;
+        }
+        return result;
     }
 
     /// <summary>Nearest-neighbour shrink by a whole factor.</summary>
