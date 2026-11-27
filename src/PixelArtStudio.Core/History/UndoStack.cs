@@ -77,9 +77,19 @@ public sealed class UndoStack(int capacity = 100, long maxBytes = 768L << 20)
         return true;
     }
 
+    /// <summary>Goes up by one on every change (push, undo, redo, save mark, clear), e.g. to see if anything changed since an autosave.</summary>
+    public long Version { get; private set; }
+
     public void MarkSaved()
     {
         _savedPosition = _position;
+        OnChanged();
+    }
+
+    /// <summary>Marks the document as changed since its last save, e.g. after recovering it from an autosave.</summary>
+    public void MarkUnsaved()
+    {
+        _savedPosition = -1;
         OnChanged();
     }
 
@@ -91,5 +101,9 @@ public sealed class UndoStack(int capacity = 100, long maxBytes = 768L << 20)
         OnChanged();
     }
 
-    private void OnChanged() => Changed?.Invoke(this, EventArgs.Empty);
+    private void OnChanged()
+    {
+        Version++;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
 }

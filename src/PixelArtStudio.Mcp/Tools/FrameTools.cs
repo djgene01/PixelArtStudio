@@ -10,20 +10,29 @@ namespace PixelArtStudio.Mcp.Tools;
 public sealed class FrameTools(IStudioSession session)
 {
     [McpServerTool(Name = "add_frame")]
-    [Description("Inserts a frame, blank or a copy of another frame, and makes it active. Returns its index.")]
+    [Description("Inserts a frame, blank or a copy of another frame, and makes it active. Returns its index. " +
+                 "With linked, the new frame shares every cel with the frame before it (no copies; drawing on a shared cel changes both).")]
     public Task<string> AddFrame(
         [Description("Insert after this frame. Default: the active frame, or the copied frame when duplicate_of is set.")] int? after = null,
-        [Description("Copy this frame (all layers and its duration) instead of adding a blank one.")] int? duplicate_of = null) =>
+        [Description("Copy this frame (all layers and its duration) instead of adding a blank one.")] int? duplicate_of = null,
+        [Description("Share the cels of the frame it is inserted after instead of copying them.")] bool linked = false) =>
         session.RunAsync(e =>
         {
             int count = e.Document.Frames.Count;
             int? source = duplicate_of is { } d ? CheckIndex(d, count, "duplicate_of") : null;
             int anchor = after is { } a ? CheckIndex(a, count, "after") : source ?? e.ActiveFrame;
             int index = anchor + 1;
-            CheckBudget(e.Document.Width, e.Document.Height, e.Document.Layers.Count, count + 1);
+            if (linked)
+            {
+                if (source != null) throw new McpException("Pass either duplicate_of or linked, not both.");
+                e.EditDocument("New linked frame", doc => doc.AddLinkedFrame(anchor));
+                e.ActiveFrame = index;
+                return $"Added frame {index}, linked to every cel of frame {anchor}. The sprite has {e.Document.Frames.Count} frames.";
+            }
+            CheckBudgetWith(e.Document, e.Document.Layers.Count, e.Document.Layers.Count, count + 1);
             e.EditDocument(source != null ? "Duplicate frame" : "Add frame", doc =>
             {
-                if (source is { } s) doc.Frames.Insert(index, doc.Frames[s].Clone());
+                if (source is { } s) doc.DuplicateFrame(s, index);
                 else doc.AddFrame(anchor);
             });
             e.ActiveFrame = index;

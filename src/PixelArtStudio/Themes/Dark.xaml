@@ -8,6 +8,7 @@
     <SolidColorBrush x:Key="DimText" Color="#FFA0A0A0" />
     <SolidColorBrush x:Key="AccentFill" Color="#FF3B82F6" />
     <SolidColorBrush x:Key="ActiveFrameBorder" Color="#FF60A5FA" />
+    <SolidColorBrush x:Key="WarningText" Color="#FFF5B041" />
 
     <!-- Small checkerboard behind colour swatches and previews. -->
     <DrawingBrush x:Key="SwatchChecker" TileMode="Tile" Viewport="0,0,8,8" ViewportUnits="Absolute">

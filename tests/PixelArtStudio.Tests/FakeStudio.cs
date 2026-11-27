@@ -47,12 +47,20 @@ internal sealed class FakeStudio : IStudioEditor, IStudioSession
         }
     }
 
-    public bool EditCel(string name, int frame, int layer, Action<PixelBuffer> draw)
+    public bool EditCel(string name, int frame, int layer, Action<PixelBuffer, StrokeRecorder> draw)
     {
         var cel = Document.GetCel(frame, layer);
-        var before = cel.Clone();
-        draw(cel);
-        var edit = new CelEdit(name, frame, layer, before, cel);
+        var recorder = new StrokeRecorder(cel);
+        try
+        {
+            draw(cel, recorder);
+        }
+        catch
+        {
+            recorder.Restore();
+            throw;
+        }
+        var edit = CelEdit.FromRecorder(name, frame, layer, recorder);
         if (edit.IsEmpty) return false;
         History.Push(edit);
         return true;

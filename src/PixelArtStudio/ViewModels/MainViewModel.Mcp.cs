@@ -26,27 +26,27 @@ public sealed partial class MainViewModel : IStudioEditor
         set => ActiveLayerIndex = value;
     }
 
-    bool IStudioEditor.EditCel(string name, int frame, int layer, Action<PixelBuffer> draw)
+    bool IStudioEditor.EditCel(string name, int frame, int layer, Action<PixelBuffer, StrokeRecorder> draw)
     {
         StopPlayback();
         FinishPendingEdits();
         var cel = Document.GetCel(frame, layer);
-        var before = cel.Clone();
+        var recorder = new StrokeRecorder(cel);
         try
         {
-            draw(cel);
+            draw(cel, recorder);
         }
         catch
         {
-            cel.CopyFrom(before);
+            recorder.Restore();
             throw;
         }
 
-        var edit = new CelEdit(name, frame, layer, before, cel);
+        var edit = CelEdit.FromRecorder(name, frame, layer, recorder);
         if (!edit.IsEmpty)
         {
             History.Push(edit);
-            RefreshThumbnail(frame);
+            RefreshCelThumbnails(frame, layer);
             RaiseCanvasChanged(frame == _activeFrame ? edit.Bounds : null);
         }
         StatusMessage = $"Claude: {name}";

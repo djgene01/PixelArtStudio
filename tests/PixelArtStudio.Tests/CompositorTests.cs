@@ -83,6 +83,27 @@ public class CompositorTests
     }
 
     [Fact]
+    public void Compositor_FlattenRegion_MatchesFlatten()
+    {
+        var doc = SpriteDocument.Create(700, 500);
+        doc.AddLayer(0);
+        doc.Layers[1].Opacity = 0.6;
+        var random = new Random(7);
+        foreach (var cel in doc.Frames[0].Cels)
+            for (int i = 0; i < cel.Pixels.Length; i += 5) cel.Pixels[i] = (uint)random.Next() | 0x40000000;
+        var full = Compositor.Flatten(doc, 0);
+
+        foreach (var region in new[] { new RectI(13, 7, 31, 19), new RectI(0, 0, 700, 500), new RectI(650, 480, 100, 100) })
+        {
+            var part = Compositor.FlattenRegion(doc, 0, region);
+            var clipped = region.Intersect(new RectI(0, 0, doc.Width, doc.Height));
+            Assert.Equal((clipped.Width, clipped.Height), (part.Width, part.Height));
+            Assert.True(Selection.Extract(full, clipped).ContentEquals(part));
+        }
+        Assert.Throws<ArgumentException>(() => Compositor.FlattenRegion(doc, 0, new RectI(800, 0, 5, 5)));
+    }
+
+    [Fact]
     public void Scale_RepeatsPixels()
     {
         var buf = new PixelBuffer(2, 1);

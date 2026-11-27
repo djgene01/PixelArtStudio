@@ -378,6 +378,19 @@ public class McpToolTests : IDisposable
     }
 
     [Fact]
+    public async Task ViewFrame_RegionOnBigCanvasIsRegionSized()
+    {
+        var studio = new FakeStudio(4096, 4096);
+        studio.Document.GetCel(0, 0).Set(4000, 3995, Red);
+        var blocks = (await new ViewTools(studio).ViewFrame(x: 3990, y: 3990, width: 20, height: 10, scale: 1)).ToList();
+
+        var pixels = ImageImporter.LoadPixels(new MemoryStream(Assert.Single(blocks.OfType<ImageContentBlock>()).DecodedData.ToArray()));
+        Assert.Equal((20, 10), (pixels.Width, pixels.Height));
+        Assert.Equal(Red, pixels.Get(10, 5));
+        Assert.Equal(0u, pixels.Get(9, 5));
+    }
+
+    [Fact]
     public async Task ViewFrame_ShrinksBigSprites()
     {
         var studio = new FakeStudio(3000, 10);

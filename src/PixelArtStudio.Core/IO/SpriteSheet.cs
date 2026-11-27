@@ -40,6 +40,8 @@ public static class SpriteSheet
         {
             var cell = Selection.Extract(sheet, new RectI(c * frameWidth, r * frameHeight, frameWidth, frameHeight));
             if (skipEmpty && cell.IsTransparent()) continue;
+            if (!SpriteDocument.FitsBudget(frameWidth, frameHeight, 1, frames.Count + 1))
+                throw new InvalidDataException(SpriteDocument.BudgetMessage(frameWidth, frameHeight, 1, frames.Count + 1));
             frames.Add((cell, durationMs));
         }
         if (frames.Count == 0) frames.Add((new PixelBuffer(frameWidth, frameHeight), durationMs));

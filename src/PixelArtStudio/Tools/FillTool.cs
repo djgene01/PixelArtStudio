@@ -10,11 +10,14 @@ public sealed class FillTool : ITool
 
     public void OnDown(IToolContext ctx, ToolInput input)
     {
-        var before = ctx.ActiveCel.Clone();
+        ctx.BeginStroke();
         if (!Raster.FloodFill(ctx.ActiveCel, input.X, input.Y, ctx.ColorFor(input.Button), ctx.FillContiguous, ctx.PaintOptions))
+        {
+            ctx.CancelStroke();
             return;
+        }
         ctx.Invalidate(null);
-        ctx.Commit(Name, before);
+        ctx.Commit(Name);
     }
 
     public void OnMove(IToolContext ctx, ToolInput input) { }

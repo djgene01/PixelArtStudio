@@ -17,20 +17,24 @@ public sealed class DocumentSnapshot(string name, SpriteDocument before, SpriteD
     /// <summary>
     /// A snapshot from a copy taken before the change and the live document after it. Cels that did not change
     /// (same content at the same frame and layer) share <paramref name="before"/>'s buffers instead of being copied
-    /// again; this is safe because undo and redo restore deep copies.
+    /// again; this is safe because undo and redo restore deep copies. Cels linked in <paramref name="live"/> stay
+    /// linked in the snapshot.
     /// </summary>
     public static DocumentSnapshot Capture(string name, SpriteDocument before, SpriteDocument live, string? mergeKey = null)
     {
         var after = live.ShallowCopy();
+        var map = SpriteDocument.NewCelMap();
+        // A before-cel may stand in for one live cel only; reusing it for two would link cels that are not linked.
+        var reused = new HashSet<PixelBuffer>(ReferenceEqualityComparer.Instance);
         for (int f = 0; f < live.Frames.Count; f++)
         {
             var source = live.Frames[f];
             var frame = new Frame { DurationMs = source.DurationMs };
             for (int l = 0; l < source.Cels.Count; l++)
             {
-                var cel = source.Cels[l];
                 var old = f < before.Frames.Count && l < before.Frames[f].Cels.Count ? before.Frames[f].Cels[l] : null;
-                frame.Cels.Add(old != null && old.ContentEquals(cel) ? old : cel.Clone());
+                frame.Cels.Add(SpriteDocument.Mapped(map, source.Cels[l], cel =>
+                    old != null && !reused.Contains(old) && old.ContentEquals(cel) && reused.Add(old) ? old : cel.Clone()));
             }
             after.Frames.Add(frame);
         }

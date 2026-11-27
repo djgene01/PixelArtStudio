@@ -8,8 +8,17 @@
         <ComboBox x:Name="FormatBox" SelectionChanged="OnFormatChanged" />
         <TextBlock x:Name="FormatHint" Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,0" />
 
-        <TextBlock Text="Scale" Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
-        <ComboBox x:Name="ScaleBox" />
+        <StackPanel x:Name="ScalePanel">
+            <TextBlock Text="Scale" Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
+            <ComboBox x:Name="ScaleBox" />
+        </StackPanel>
+
+        <StackPanel x:Name="TagPanel" Margin="0,12,0,0">
+            <TextBlock Text="Frames" Style="{StaticResource FieldLabel}" />
+            <ComboBox x:Name="TagBox" SelectionChanged="OnOptionChanged" />
+            <CheckBox x:Name="SplitBox" Content="One file per tag (sprite sheet: one row per tag)" Margin="0,8,0,0"
+                      Checked="OnOptionChanged" Unchecked="OnOptionChanged" />
+        </StackPanel>
 
         <Grid x:Name="RangePanel" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
@@ -19,11 +28,11 @@
             </Grid.ColumnDefinitions>
             <StackPanel>
                 <TextBlock Text="From frame" Style="{StaticResource FieldLabel}" />
-                <TextBox x:Name="FromBox" />
+                <TextBox x:Name="FromBox" TextChanged="OnOptionChanged" />
             </StackPanel>
             <StackPanel Grid.Column="2">
                 <TextBlock Text="To frame" Style="{StaticResource FieldLabel}" />
-                <TextBox x:Name="ToBox" />
+                <TextBox x:Name="ToBox" TextChanged="OnOptionChanged" />
             </StackPanel>
         </Grid>
 
@@ -33,12 +42,21 @@
             <CheckBox x:Name="JsonBox" Content="Write JSON with frame rectangles and durations" Margin="0,8,0,0" />
         </StackPanel>
 
+        <StackPanel x:Name="IcoPanel" Margin="0,12,0,0">
+            <TextBlock Text="Icon sizes (px, up to 256)" Style="{StaticResource FieldLabel}" />
+            <TextBox x:Name="IcoSizesBox" Text="16, 24, 32, 48, 64, 256" />
+            <TextBlock Text="16 px icon drawn in frame (blank: scale the current frame)" Style="{StaticResource FieldLabel}" Margin="0,8,0,4" />
+            <TextBox x:Name="IcoFrameBox" ToolTip="The top-left 16 x 16 pixels of this frame are used as they are" />
+        </StackPanel>
+
         <CheckBox x:Name="LoopBox" Content="Loop forever" IsChecked="True" Margin="0,12,0,0" />
 
         <StackPanel x:Name="BakePanel" Margin="0,12,0,0">
-            <CheckBox x:Name="BakeBox" Content="Bake colour cycling into the animation" IsChecked="True" />
+            <CheckBox x:Name="BakeBox" Content="Bake colour cycling into the animation" IsChecked="True"
+                      Checked="OnOptionChanged" Unchecked="OnOptionChanged" />
             <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,4,0,0"
                        Text="Adds an image each time a cycle steps, over one full loop of the frames and cycles (up to 60 s)." />
+            <TextBlock x:Name="LoopHint" Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,4,0,0" />
         </StackPanel>
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">

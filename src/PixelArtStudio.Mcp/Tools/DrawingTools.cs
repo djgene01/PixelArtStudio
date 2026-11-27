@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using PixelArtStudio.Core.Drawing;
+using PixelArtStudio.Core.History;
 using PixelArtStudio.Core.Model;
 using static PixelArtStudio.Mcp.Tools.ToolHelpers;
 
@@ -56,6 +57,10 @@ public sealed class DrawOp
     [JsonPropertyName("brush_size")]
     [Description("pixels/line/outlines: square brush size 1-64. Default 1.")]
     public int? BrushSize { get; set; }
+
+    [JsonPropertyName("dither")]
+    [Description("Paint only 25, 50 or 75 percent of the pixels in a 4x4 Bayer pattern, keeping what is under the gaps. Default: solid.")]
+    public int? Dither { get; set; }
 }
 
 [McpServerToolType]
@@ -72,7 +77,7 @@ public sealed class DrawingTools(IStudioSession session)
                  "Types: pixels {points, color}, line {x0,y0,x1,y1,color}, rect {x0,y0,x1,y1,color,filled}, " +
                  "ellipse {x0,y0,x1,y1,color,filled} (inscribed in the box), fill {x,y,color,contiguous}, " +
                  "clear {x0,y0,x1,y1} (or no coordinates to clear the whole cel). Ops run in order; pixels outside the canvas are ignored. " +
-                 "Colours replace pixels (no blending); use transparent to erase.")]
+                 "Colours replace pixels (no blending); use transparent to erase. Any op can take dither 25/50/75 for a Bayer pattern.")]
     public Task<string> Draw(
         [Description("Operations to apply, in order.")] DrawOp[] ops,
         [Description("Frame index. Default: the active frame.")] int? frame = null,
@@ -84,9 +89,10 @@ public sealed class DrawingTools(IStudioSession session)
         return session.RunAsync(e =>
         {
             int f = Frame(e, frame), l = Layer(e, layer);
-            bool changed = e.EditCel(ops.Length == 1 ? $"Draw {ops[0].Type}" : $"Draw ({ops.Length} ops)", f, l, cel =>
+            RefuseLocked(e, l);
+            bool changed = e.EditCel(ops.Length == 1 ? $"Draw {ops[0].Type}" : $"Draw ({ops.Length} ops)", f, l, (cel, recorder) =>
             {
-                foreach (var action in actions) action(cel);
+                foreach (var action in actions) action(cel, recorder);
             });
             return changed
                 ? $"Drew {ops.Length} op(s) on frame {f}, {LayerLabel(e, l)}."
@@ -122,14 +128,16 @@ public sealed class DrawingTools(IStudioSession session)
         return session.RunAsync(e =>
         {
             int f = Frame(e, frame), l = Layer(e, layer);
+            RefuseLocked(e, l);
             int painted = 0;
-            bool changed = e.EditCel("Paint rows", f, l, cel =>
+            bool changed = e.EditCel("Paint rows", f, l, (cel, recorder) =>
             {
                 for (int r = 0; r < rows.Length; r++)
                 for (int i = 0; i < rows[r].Length; i++)
                 {
                     char c = rows[r][i];
                     if (c == '.' || !cel.Contains(x + i, y + r)) continue;
+                    recorder.BeforeWrite(x + i, y + r);
                     cel.Set(x + i, y + r, colors[c]);
                     painted++;
                 }
@@ -167,12 +175,12 @@ public sealed class DrawingTools(IStudioSession session)
             if (layer is { } requested)
             {
                 int l = Layer(e, requested);
-                source = doc.GetCel(f, l);
+                source = Selection.Extract(doc.GetCel(f, l), new RectI(x, y, w, h));
                 label = LayerLabel(e, l);
             }
             else
             {
-                source = Compositor.Flatten(doc, f);
+                source = Compositor.FlattenRegion(doc, f, new RectI(x, y, w, h), includeReference: false);
                 label = "flattened";
             }
 
@@ -184,7 +192,7 @@ public sealed class DrawingTools(IStudioSession session)
                 sb.Clear();
                 for (int px = x; px < x + w; px++)
                 {
-                    uint c = source.Get(px, py);
+                    uint c = source.Get(px - x, py - y);   // source holds just the region
                     if (c >> 24 == 0)
                     {
                         sb.Append('.');
@@ -226,8 +234,13 @@ public sealed class DrawingTools(IStudioSession session)
         {
             int ff = Frame(e, from_frame, "from_frame"), fl = Layer(e, from_layer, "from_layer");
             int tf = Frame(e, to_frame, "to_frame"), tl = Layer(e, to_layer, "to_layer");
+            RefuseLocked(e, tl);
             var source = e.Document.GetCel(ff, fl).Clone();
-            bool changed = e.EditCel("Copy cel", tf, tl, cel => cel.CopyFrom(source));
+            bool changed = e.EditCel("Copy cel", tf, tl, (cel, recorder) =>
+            {
+                recorder.Touch(cel.Bounds);
+                cel.CopyFrom(source);
+            });
             return changed
                 ? $"Copied frame {ff} {LayerLabel(e, fl)} to frame {tf} {LayerLabel(e, tl)}."
                 : "The target cel already matched the source.";
@@ -243,8 +256,10 @@ public sealed class DrawingTools(IStudioSession session)
         session.RunAsync(e =>
         {
             int f = Frame(e, frame), l = Layer(e, layer);
-            bool changed = e.EditCel("Shift cel", f, l, cel =>
+            RefuseLocked(e, l);
+            bool changed = e.EditCel("Shift cel", f, l, (cel, recorder) =>
             {
+                recorder.Touch(cel.Bounds);
                 var pixels = Selection.Extract(cel, cel.Bounds);
                 Selection.Clear(cel, cel.Bounds);
                 Selection.Paste(cel, pixels, dx, dy, skipTransparent: false);
@@ -255,14 +270,16 @@ public sealed class DrawingTools(IStudioSession session)
         });
 
     /// <summary>Validates one op and turns it into a drawing action, so bad input fails before anything is drawn.</summary>
-    private static Action<PixelBuffer> Compile(DrawOp op, int index)
+    private static Action<PixelBuffer, StrokeRecorder> Compile(DrawOp op, int index)
     {
         string where = $"ops[{index}]";
         string type = (op.Type ?? "").Trim().ToLowerInvariant();
         int brush = op.BrushSize ?? 1;
         if (brush < 1 || brush > Raster.MaxBrushSize)
             throw new McpException($"{where}: brush_size must be 1 to {Raster.MaxBrushSize} (got {brush}).");
-        var options = new PaintOptions(brush);
+        if (op.Dither is { } d && d is not (25 or 50 or 75))
+            throw new McpException($"{where}: dither must be 25, 50 or 75 (got {d}).");
+        var options = new PaintOptions(brush, DitherLevel: (op.Dither ?? 0) * Core.Drawing.Dither.Solid / 100);
 
         (int X0, int Y0, int X1, int Y1) Box()
         {
@@ -280,44 +297,56 @@ public sealed class DrawingTools(IStudioSession session)
                 var list = points.Select((p, i) => p is { Length: 2 }
                     ? (X: p[0], Y: p[1])
                     : throw new McpException($"{where}.points[{i}] must be an [x, y] pair.")).ToList();
-                return cel =>
+                return (cel, recorder) =>
                 {
-                    foreach (var (x, y) in list) Raster.Plot(cel, x, y, color, options);
+                    var o = options with { Recorder = recorder };
+                    foreach (var (x, y) in list) Raster.Plot(cel, x, y, color, o);
                 };
             }
             case "line":
             {
                 uint color = Color(op.Color, $"{where}.color");
                 var (x0, y0, x1, y1) = Box();
-                return cel => Raster.Line(cel, x0, y0, x1, y1, color, options);
+                return (cel, recorder) => Raster.Line(cel, x0, y0, x1, y1, color, options with { Recorder = recorder });
             }
             case "rect":
             {
                 uint color = Color(op.Color, $"{where}.color");
                 var (x0, y0, x1, y1) = Box();
                 bool filled = op.Filled ?? false;
-                return cel => Raster.Rectangle(cel, x0, y0, x1, y1, color, filled, options);
+                return (cel, recorder) => Raster.Rectangle(cel, x0, y0, x1, y1, color, filled, options with { Recorder = recorder });
             }
             case "ellipse":
             {
                 uint color = Color(op.Color, $"{where}.color");
                 var (x0, y0, x1, y1) = Box();
                 bool filled = op.Filled ?? false;
-                return cel => Raster.Ellipse(cel, x0, y0, x1, y1, color, filled, options);
+                return (cel, recorder) => Raster.Ellipse(cel, x0, y0, x1, y1, color, filled, options with { Recorder = recorder });
             }
             case "fill":
             {
                 uint color = Color(op.Color, $"{where}.color");
                 if (op.X is not { } x || op.Y is not { } y) throw new McpException($"{where}: fill needs x and y.");
                 bool contiguous = op.Contiguous ?? true;
-                return cel => Raster.FloodFill(cel, x, y, color, contiguous, options);
+                return (cel, recorder) => Raster.FloodFill(cel, x, y, color, contiguous, options with { Recorder = recorder });
             }
             case "clear":
             {
-                if (op.X0 == null && op.Y0 == null && op.X1 == null && op.Y1 == null) return cel => cel.Clear();
+                if (op.X0 == null && op.Y0 == null && op.X1 == null && op.Y1 == null)
+                {
+                    return (cel, recorder) =>
+                    {
+                        recorder.Touch(cel.Bounds);
+                        cel.Clear();
+                    };
+                }
                 var (x0, y0, x1, y1) = Box();
                 var rect = RectI.FromPoints(x0, y0, x1, y1);
-                return cel => Selection.Clear(cel, rect);
+                return (cel, recorder) =>
+                {
+                    recorder.Touch(rect);
+                    Selection.Clear(cel, rect);
+                };
             }
             default:
                 throw new McpException($"{where}: type '{op.Type}' is not valid; use pixels, line, rect, ellipse, fill or clear.");

@@ -1,9 +1,16 @@
+using PixelArtStudio.Core.History;
 using PixelArtStudio.Core.Model;
 
 namespace PixelArtStudio.Core.Drawing;
 
 /// <summary>Brush size, mirror flags and optional selection clip applied to every raster operation.</summary>
-public readonly record struct PaintOptions(int BrushSize = 1, bool MirrorX = false, bool MirrorY = false, RectI? Clip = null);
+/// <param name="Recorder">Told about every write to its cel before it happens, for the undo entry.</param>
+/// <param name="DitherLevel">
+/// Coverage in sixteenths for a dither brush: only pixels of the 4x4 Bayer pattern below this level are painted
+/// (4, 8 and 12 are 25, 50 and 75%), leaving the rest as they were. 0 paints solid.
+/// </param>
+public readonly record struct PaintOptions(int BrushSize = 1, bool MirrorX = false, bool MirrorY = false, RectI? Clip = null,
+    StrokeRecorder? Recorder = null, int DitherLevel = 0);
 
 /// <summary>Pixel drawing primitives. All operations ignore pixels outside the buffer or the clip.</summary>
 public static class Raster
@@ -23,11 +30,11 @@ public static class Raster
     /// <summary>Sets one pixel and its mirror images, without the brush.</summary>
     public static void PlotMirrored(PixelBuffer target, int x, int y, uint color, in PaintOptions options)
     {
-        SetClipped(target, x, y, color, options.Clip);
+        SetClipped(target, x, y, color, options);
         int mx = target.Width - 1 - x, my = target.Height - 1 - y;
-        if (options.MirrorX) SetClipped(target, mx, y, color, options.Clip);
-        if (options.MirrorY) SetClipped(target, x, my, color, options.Clip);
-        if (options.MirrorX && options.MirrorY) SetClipped(target, mx, my, color, options.Clip);
+        if (options.MirrorX) SetClipped(target, mx, y, color, options);
+        if (options.MirrorY) SetClipped(target, x, my, color, options);
+        if (options.MirrorX && options.MirrorY) SetClipped(target, mx, my, color, options);
     }
 
     /// <summary>
@@ -156,17 +163,18 @@ public static class Raster
     /// </summary>
     public static bool FloodFill(PixelBuffer target, int x, int y, uint color, bool contiguous, in PaintOptions options)
     {
-        bool changed = FillAt(target, x, y, color, contiguous, options.Clip);
+        bool changed = FillAt(target, x, y, color, contiguous, options);
         int mx = target.Width - 1 - x, my = target.Height - 1 - y;
-        if (options.MirrorX) changed |= FillAt(target, mx, y, color, contiguous, options.Clip);
-        if (options.MirrorY) changed |= FillAt(target, x, my, color, contiguous, options.Clip);
-        if (options.MirrorX && options.MirrorY) changed |= FillAt(target, mx, my, color, contiguous, options.Clip);
+        if (options.MirrorX) changed |= FillAt(target, mx, y, color, contiguous, options);
+        if (options.MirrorY) changed |= FillAt(target, x, my, color, contiguous, options);
+        if (options.MirrorX && options.MirrorY) changed |= FillAt(target, mx, my, color, contiguous, options);
         return changed;
     }
 
-    private static bool FillAt(PixelBuffer target, int x, int y, uint color, bool contiguous, RectI? clip)
+    private static bool FillAt(PixelBuffer target, int x, int y, uint color, bool contiguous, in PaintOptions options)
     {
-        var bounds = clip?.Intersect(target.Bounds) ?? target.Bounds;
+        var bounds = options.Clip?.Intersect(target.Bounds) ?? target.Bounds;
+        var recorder = RecorderFor(target, options);
         if (!bounds.Contains(x, y)) return false;
 
         uint seed = target.Get(x, y);
@@ -175,11 +183,31 @@ public static class Raster
         var px = target.Pixels;
         int w = target.Width;
 
+        if (Dither.IsPartial(options.DitherLevel))
+        {
+            // Dithered pixels keep the seed colour, so the region is found first and then painted.
+            var mask = SameColorRegion(target, x, y, bounds, contiguous);
+            bool changed = false;
+            for (int yy = bounds.Y; yy < bounds.Bottom; yy++)
+            for (int xx = bounds.X; xx < bounds.Right; xx++)
+            {
+                if (!mask[(yy - bounds.Y) * bounds.Width + xx - bounds.X] || !Dither.Covers(xx, yy, options.DitherLevel)) continue;
+                recorder?.BeforeWrite(xx, yy);
+                px[yy * w + xx] = color;
+                changed = true;
+            }
+            return changed;
+        }
+
         if (!contiguous)
         {
             for (int yy = bounds.Y; yy < bounds.Bottom; yy++)
             for (int xx = bounds.X; xx < bounds.Right; xx++)
-                if (ColorUtil.Same(px[yy * w + xx], seed)) px[yy * w + xx] = color;
+            {
+                if (!ColorUtil.Same(px[yy * w + xx], seed)) continue;
+                recorder?.BeforeWrite(xx, yy);
+                px[yy * w + xx] = color;
+            }
             return true;
         }
 
@@ -194,6 +222,7 @@ public static class Raster
             int left = sx, right = sx;
             while (left - 1 >= bounds.X && ColorUtil.Same(px[sy * w + left - 1], seed)) left--;
             while (right + 1 < bounds.Right && ColorUtil.Same(px[sy * w + right + 1], seed)) right++;
+            recorder?.Touch(new RectI(left, sy, right - left + 1, 1));
             for (int i = left; i <= right; i++) px[sy * w + i] = color;
 
             foreach (int ny in (ReadOnlySpan<int>)[sy - 1, sy + 1])
@@ -211,9 +240,64 @@ public static class Raster
         return true;
     }
 
-    private static void SetClipped(PixelBuffer target, int x, int y, uint color, RectI? clip)
+    /// <summary>
+    /// The pixels of <paramref name="bounds"/> that match the colour at (x, y): its connected region when
+    /// <paramref name="contiguous"/>, otherwise every match. Row-major over <paramref name="bounds"/>; all false when
+    /// (x, y) is outside it.
+    /// </summary>
+    public static bool[] SameColorRegion(PixelBuffer target, int x, int y, RectI bounds, bool contiguous)
     {
-        if (clip is { } c && !c.Contains(x, y)) return;
-        target.Set(x, y, color);
+        bounds = bounds.Intersect(target.Bounds);
+        var mask = new bool[Math.Max(0, bounds.Width * bounds.Height)];
+        if (!bounds.Contains(x, y)) return mask;
+        uint seed = target.Get(x, y);
+        var px = target.Pixels;
+        int w = target.Width, bw = bounds.Width;
+        bool Match(int xx, int yy) => !mask[(yy - bounds.Y) * bw + xx - bounds.X] && ColorUtil.Same(px[yy * w + xx], seed);
+
+        if (!contiguous)
+        {
+            for (int yy = bounds.Y; yy < bounds.Bottom; yy++)
+            for (int xx = bounds.X; xx < bounds.Right; xx++)
+                mask[(yy - bounds.Y) * bw + xx - bounds.X] = ColorUtil.Same(px[yy * w + xx], seed);
+            return mask;
+        }
+
+        var stack = new Stack<(int X, int Y)>();
+        stack.Push((x, y));
+        while (stack.Count > 0)
+        {
+            var (sx, sy) = stack.Pop();
+            if (!Match(sx, sy)) continue;
+            int left = sx, right = sx;
+            while (left - 1 >= bounds.X && Match(left - 1, sy)) left--;
+            while (right + 1 < bounds.Right && Match(right + 1, sy)) right++;
+            for (int i = left; i <= right; i++) mask[(sy - bounds.Y) * bw + i - bounds.X] = true;
+            foreach (int ny in (ReadOnlySpan<int>)[sy - 1, sy + 1])
+            {
+                if (ny < bounds.Y || ny >= bounds.Bottom) continue;
+                bool inRun = false;
+                for (int i = left; i <= right; i++)
+                {
+                    bool match = Match(i, ny);
+                    if (match && !inRun) stack.Push((i, ny));
+                    inRun = match;
+                }
+            }
+        }
+        return mask;
     }
+
+    private static void SetClipped(PixelBuffer target, int x, int y, uint color, in PaintOptions options)
+    {
+        if (options.Clip is { } c && !c.Contains(x, y)) return;
+        if (!target.Contains(x, y)) return;
+        if (Dither.IsPartial(options.DitherLevel) && !Dither.Covers(x, y, options.DitherLevel)) return;
+        RecorderFor(target, options)?.BeforeWrite(x, y);
+        target.Pixels[y * target.Width + x] = color;
+    }
+
+    /// <summary>The recorder, if it records <paramref name="target"/> (raster ops may also draw into scratch buffers).</summary>
+    internal static StrokeRecorder? RecorderFor(PixelBuffer target, in PaintOptions options) =>
+        options.Recorder is { } r && ReferenceEquals(r.Cel, target) ? r : null;
 }
