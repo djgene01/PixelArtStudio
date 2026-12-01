@@ -55,3 +55,12 @@ For collisions use a simple box, about 2.0 x 1.35 x 4.1 m centred at (0, 0.85, 0
 ## Changing it
 
 Edit the colours or shapes in `build_rally_car.py`, open Pixel Studio, then run `python build_rally_car.py`. It replaces the open sprite (it stops if that has unsaved changes) and overwrites the files here. Pixels painted by hand in the `.pxs` files are overwritten too.
+
+## Gravel version
+
+`rally-car-gravel.glb` (with its own `.pxs` slices and `rally-car-gravel-demo.html`) is the same car set up for loose
+stages: the body rides 3 pixels (0.165 m) higher on visible coil springs, with a sloping aluminium sump guard, longer
+mud flaps, mud on the lower body, and white wheels with knobbly tyres. Node names, wheel positions and materials are the
+same, so it swaps straight into your game. 8,534 triangles drawn.
+
+Build it with `python build_rally_car.py gravel`.

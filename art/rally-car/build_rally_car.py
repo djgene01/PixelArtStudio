@@ -1,8 +1,10 @@
 """Builds the rally car in a running Pixel Studio (through its MCP server) and assembles the game model.
 
     python build_rally_car.py            # replaces the open sprite; refuses if it has unsaved changes
+    python build_rally_car.py gravel     # the raised gravel-stage version
 
-Writes rally-car.pxs, rally-car-body.pxs, rally-car-wheel.pxs, rally-car.glb and rally-car-demo.html next to this file.
+Writes NAME.pxs, NAME-body.pxs, NAME-wheel.pxs, NAME.glb and NAME-demo.html next to this file, where NAME is
+rally-car or rally-car-gravel.
 Car space: x across (0..39, +x is the car's LEFT), y up (0 is the ground), z along (0 rear .. 75 front).
 """
 import base64
@@ -53,7 +55,28 @@ RIM = ["  RRRR  ",
        "RS.SS.SR",
        " R.SS.R ",
        "  RRRR  "]
-SEVEN = ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."]
+DIGITS = {
+    7: ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+    3: ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
+    5: ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+    9: [".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."],
+}
+number = DIGITS[7]
+
+# The gravel version: the body rides higher on its springs, with a sump guard, longer flaps, mud and knobbly tyres.
+GRAVEL_LIFT = 3
+MUD, MUD_DARK = '#8A6844', '#664C32'
+GUARD, GUARD_DARK = '#9BA3B1', '#5C6371'
+SPRING = '#F0512D'
+RIM_WHITE, RIM_SHADE = '#F2F4F8', '#C3CAD8'
+
+# Other colour schemes, as replacements for the red and blue of the original livery.
+LIVERIES = {
+    'red': {},
+    'green': {RED: '#2E9E4B', RED_HI: '#47BE64', NAVY: '#17322A', NAVY_HI: '#25503F', FLAP: '#1F7A38'},
+    'orange': {RED: '#F0720F', RED_HI: '#FF9230', NAVY: '#26282F', NAVY_HI: '#3C404B', FLAP: '#C2560A', YELLOW: '#25C2D6'},
+    'purple': {RED: '#8F45C9', RED_HI: '#AC62E4', NAVY: '#2B1B4A', NAVY_HI: '#432C70', FLAP: '#6D2FA0', YELLOW: '#4BE0A0'},
+}
 
 
 def lerp(a, b, t):
@@ -133,7 +156,7 @@ def door_colour(z, y, left):
         # Read correctly from outside: on the left side the screen's right is towards the rear.
         u = (41 - z) if left else (z - 35)
         v = 14 - y
-        if 0 <= u < 5 and 0 <= v < 7 and SEVEN[v][u] == '#':
+        if 0 <= u < 5 and 0 <= v < 7 and number[v][u] == '#':
             return BLACK
         return WHITE_HI
     if z in (27, 49) and 6 <= y <= 16:
@@ -299,7 +322,7 @@ def build_roof(v):
             colour = WHITE_HI
             u = (22 - x)                  # screen right is -x seen from behind
             w = (29 - z)                  # screen up is +z
-            if 0 <= u < 5 and 0 <= w < 7 and SEVEN[w][u] == '#':
+            if 0 <= u < 5 and 0 <= w < 7 and number[w][u] == '#':
                 colour = BLACK
         v[x, y, z] = colour
     # The roof intake scoop.
@@ -385,7 +408,7 @@ def build_details(v):
 
 
 # ---- Wheel ---------------------------------------------------------------------------------------------------------
-def build_wheel():
+def build_wheel(gravel=False):
     """One wheel, x = 0..5 across, y and z = 0..13. Both faces carry the rim, so it fits either side."""
     v = {}
     for x in range(WHEEL_W):
@@ -413,8 +436,77 @@ def build_wheel():
                     colour = CALIPER if r > 2.0 and 20 <= angle <= 80 else DISC
                 else:
                     colour = TYRE
+                if gravel:
+                    sector = int(angle // 30) % 2
+                    if r > 6.1 and sector == 1:
+                        continue                               # knobbly tread blocks
+                    if rim != ' ' and outer:
+                        colour = {'R': RIM_WHITE, 'S': RIM_SHADE, 'H': GOLD}[rim]
+                    elif colour in (TYRE, TYRE_HI) and noise(x, y, z) < 0.12:
+                        colour = MUD_DARK
                 v[x, y, z] = colour
     return v
+
+
+def noise(x, y, z):
+    """A repeatable pseudo-random number from 0 to 1 for a voxel."""
+    n = (x * 73856093) ^ (y * 19349663) ^ (z * 83492791)
+    n = (n ^ (n >> 13)) * 1274126177 & 0xFFFFFFFF
+    return (n ^ (n >> 16)) % 10000 / 10000
+
+
+def gravel_body(v):
+    """Turns the tarmac body into the gravel one and raises it on its springs."""
+    # Mud thrown up along the lower body, thickest behind the wheels.
+    clean = {GLASS, GLASS_HI, HEAD, HEAD_HI, TAIL, TAIL_HI, INDICATOR, REVERSE, CHROME}
+    for (x, y, z), colour in list(v.items()):
+        if colour in clean or y > 14 or (33 <= z <= 43 and 7 <= y <= 16):
+            continue
+        behind = any(2 <= axle - z <= 18 for axle in (FRONT_AXLE, REAR_AXLE))
+        amount = (15 - y) / 11 * (0.55 if behind else 0.2)
+        if noise(x // 2, y, z // 2) < amount:
+            v[x, y, z] = MUD if noise(x, y, z) < 0.65 else MUD_DARK
+    # The low splitter gives way to a sloping aluminium sump guard.
+    for key in [k for k in v if k[1] == 3 and k[2] >= 66]:
+        del v[key]
+    for x in range(W):
+        dx = abs(x + 0.5 - AXIS)
+        if dx <= 14.5:
+            for z in range(66, 76):
+                if arch_distance(z, 3) <= 8.3 and dx > 11:
+                    continue
+                low = 1 if z < 70 else 2 if z < 73 else 3
+                v[x, low, z] = GUARD_DARK if z % 3 == 0 and 3 < dx < 12 else GUARD
+                if 9 <= dx <= 11 and z <= 72:
+                    for y in range(low + 1, 4):
+                        v[x, y, z] = BLACK
+        # Longer mud flaps.
+        if 12.5 <= dx <= 17.5:
+            for axle in (FRONT_AXLE, REAR_AXLE):
+                for z in (axle - 10, axle - 9):
+                    for y in range(-1, 3):
+                        v[x, y, z] = WHITE if y == 0 and z == axle - 10 else FLAP
+        # Suspension: a coil spring above each tyre and an arm out to the hub.
+        for axle in (FRONT_AXLE, REAR_AXLE):
+            if 13 <= dx <= 15:
+                for y in range(11, 16):
+                    for z in (axle - 1, axle):
+                        v[x, y, z] = SPRING if y % 2 else CHROME
+            if 8 <= dx <= 12:
+                for z in (axle - 1, axle):
+                    v[x, 4, z] = TRIM_HI
+    return {(x, y + GRAVEL_LIFT, z): colour for (x, y, z), colour in v.items()}
+
+
+def build_car(gravel=False, livery='red', race_number=7):
+    """The body and wheel voxels of one car."""
+    global number
+    number = DIGITS[race_number]
+    body, wheel = build_body(), build_wheel(gravel)
+    if gravel:
+        body = gravel_body(body)
+    swap = LIVERIES[livery]
+    return ({k: swap.get(c, c) for k, c in body.items()}, {k: swap.get(c, c) for k, c in wheel.items()})
 
 
 def build_full(body, wheel):
@@ -536,7 +628,7 @@ class Gltf:
         return primitives
 
 
-def assemble(body_path, wheel_path, body_voxels):
+def assemble(body_path, wheel_path, body_voxels, output):
     """One .glb: rally_car > body, wheel_front_left, wheel_front_right, wheel_rear_left, wheel_rear_right."""
     xs, ys, zs = zip(*body_voxels)
     middle_z = (FRONT_AXLE + REAR_AXLE) / 2
@@ -579,34 +671,40 @@ def assemble(body_path, wheel_path, body_voxels):
     text += b' ' * (-len(text) % 4)
     glb = (struct.pack('<III', 0x46546C67, 2, 28 + len(text) + len(out.binary)) + struct.pack('<II', len(text), 0x4E4F534A) + text +
            struct.pack('<II', len(out.binary), 0x004E4942) + bytes(out.binary))
-    open(os.path.join(HERE, 'rally-car.glb'), 'wb').write(glb)
+    open(output, 'wb').write(glb)
     triangles = lambda mesh: sum(out.accessors[p['indices']]['count'] // 3 for p in mesh)
-    print(f'rally-car.glb: {len(glb) / 1024:.0f} KB, body {triangles(body)} triangles, wheel {triangles(wheel)} x 4, '
+    print(f'{os.path.basename(output)}: {len(glb) / 1024:.0f} KB, body {triangles(body)} triangles, wheel {triangles(wheel)} x 4, '
           f'total {triangles(body) + 4 * triangles(wheel)}')
     return glb
 
 
-def main():
-    body, wheel = build_body(), build_wheel()
-    full = build_full(body, wheel)
+def export_car(name, folder, body, wheel, discard=False, keep_parts=True):
+    """Draws the two parts in Pixel Studio, exports them and assembles folder/name.glb. Returns its bytes."""
     state = json.loads(call('get_state')[0]['text'])
-    if state['dirty'] and '--discard' not in sys.argv:
+    if state['dirty'] and not discard:
         sys.exit(f"'{state['name']}' has unsaved changes in Pixel Studio. Save it first.")
-
     with tempfile.TemporaryDirectory() as temp:
         parts = {}
-        for name, voxels, width, depth in (('wheel', wheel, WHEEL_W, 2 * WHEEL_R), ('body', body, W, L)):
-            send(voxels, width, depth, discard=name == 'wheel' and '--discard' in sys.argv)
-            call('save', path=os.path.join(HERE, f'rally-car-{name}.pxs'))
-            parts[name] = os.path.join(temp, name + '.glb')
-            call('export_model', path=parts[name], voxel_size=VOXEL)
-        glb = assemble(parts['body'], parts['wheel'], body)
+        for part, voxels, width, depth in (('wheel', wheel, WHEEL_W, 2 * WHEEL_R), ('body', body, W, L)):
+            send(voxels, width, depth, discard=part == 'wheel' and discard)
+            kept = os.path.join(folder, f'{name}-{part}.pxs')
+            call('save', path=kept if keep_parts else os.path.join(temp, f'{part}.pxs'))
+            parts[part] = os.path.join(temp, part + '.glb')
+            call('export_model', path=parts[part], voxel_size=VOXEL)
+        glb = assemble(parts['body'], parts['wheel'], body, os.path.join(folder, name + '.glb'))
+    send(build_full(body, wheel), W, L, discard=False)
+    call('save', path=os.path.join(folder, name + '.pxs'))
+    return glb
 
-    send(full, W, L, discard=False)
-    call('save', path=os.path.join(HERE, 'rally-car.pxs'))
+
+def main():
+    gravel = 'gravel' in sys.argv[1:]
+    name = 'rally-car-gravel' if gravel else 'rally-car'
+    body, wheel = build_car(gravel)
+    glb = export_car(name, HERE, body, wheel, discard='--discard' in sys.argv)
 
     template = open(os.path.join(HERE, 'demo-template.html'), encoding='utf-8').read()
-    open(os.path.join(HERE, 'rally-car-demo.html'), 'w', encoding='utf-8', newline='\n').write(
+    open(os.path.join(HERE, name + '-demo.html'), 'w', encoding='utf-8', newline='\n').write(
         template.replace('{{MODEL}}', base64.b64encode(glb).decode()))
     print('Done. The assembled car is open in Pixel Studio: press Ctrl+M to see it.')
 
