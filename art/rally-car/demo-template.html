@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rally car test drive - three.js</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #8fbbe0; color: #fff; font: 13px system-ui, sans-serif; }
+  canvas { display: block; }
+  .panel { position: fixed; background: rgba(12, 16, 28, .72); border-radius: 8px; padding: 9px 13px; pointer-events: none; }
+  #help { left: 12px; bottom: 12px; line-height: 1.6; }
+  #speed { right: 12px; bottom: 12px; font-size: 24px; font-weight: 700; min-width: 105px; text-align: right; }
+  b { color: #ffc531; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="help" class="panel">Loading three.js (needs an internet connection)...</div>
+<div id="speed" class="panel">0 km/h</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#8fbbe0');
+scene.fog = new THREE.Fog('#8fbbe0', 45, 130);
+scene.add(new THREE.HemisphereLight(0xdcebff, 0x8a6a4c, 1.9));
+const sun = new THREE.DirectionalLight(0xfff1da, 2.0);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 40 });
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.02;
+scene.add(sun, sun.target);
+
+// Ground: a gravel texture, so movement is easy to read.
+const gravel = document.createElement('canvas');
+gravel.width = gravel.height = 64;
+const paint = gravel.getContext('2d');
+let seed = 7;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+  const shade = 112 + Math.floor(random() * 26) + (random() < .04 ? 28 : 0);
+  paint.fillStyle = `rgb(${shade + 22}, ${shade}, ${shade - 28})`;
+  paint.fillRect(x, y, 1, 1);
+}
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.MeshStandardMaterial({ roughness: 1 }));
+ground.material.map = new THREE.CanvasTexture(gravel);
+Object.assign(ground.material.map, { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, magFilter: THREE.NearestFilter, colorSpace: THREE.SRGBColorSpace });
+ground.material.map.repeat.set(150, 150);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// Marker cones to drive around.
+const cone = new THREE.ConeGeometry(.22, .6, 8);
+const orange = new THREE.MeshStandardMaterial({ color: 0xff6a14 });
+for (let i = 0; i < 40; i++) {
+  const marker = new THREE.Mesh(cone, orange);
+  marker.position.set((i % 2 ? 1 : -1) * 5, .3, Math.floor(i / 2) * 7 - 20);
+  marker.castShadow = true;
+  scene.add(marker);
+}
+
+// The car. Node names are what a game uses.
+const bytes = Uint8Array.from(atob('{{MODEL}}'), c => c.charCodeAt(0));
+const gltf = await new GLTFLoader().parseAsync(bytes.buffer, '');
+const car = gltf.scene.getObjectByName('rally_car');
+const wheels = ['front_left', 'front_right', 'rear_left', 'rear_right'].map(n => car.getObjectByName('wheel_' + n));
+for (const wheel of wheels) wheel.rotation.order = 'YXZ';    // steer first, then spin
+const materials = {};
+car.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; materials[o.material.name] = o.material; } });
+scene.add(car);
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, .1, 400);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.target.set(0, .7, 0);
+orbit.enablePan = false;
+// Showroom views, also selectable with ?view=1 to 5.
+const views = { 1: [4.6, 2.4, 5.2], 2: [-4.6, 2.4, -5.2], 3: [7.2, 1.2, 0], 4: [0, 8.5, -.01], 5: [0, 1.4, 7] };
+let chase = false;
+function showView(key) {
+  chase = false;
+  orbit.enabled = true;
+  orbit.target.copy(car.position).add(new THREE.Vector3(0, .7, 0));
+  camera.position.copy(orbit.target).add(new THREE.Vector3(...views[key]).applyQuaternion(car.quaternion));
+  orbit.update();
+}
+showView(new URLSearchParams(location.search).get('view') in views ? new URLSearchParams(location.search).get('view') : 1);
+
+const keys = new Set();
+addEventListener('keydown', e => {
+  keys.add(e.code);
+  if (e.code === 'KeyC') { chase = !chase; orbit.enabled = !chase; if (!chase) showView(1); }
+  const digit = e.code.replace('Digit', '');
+  if (digit in views) showView(digit);
+  if (e.code === 'KeyR') { car.position.set(0, 0, 0); heading = 0; speed = 0; showView(1); }
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+});
+addEventListener('keyup', e => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const WHEELBASE = 2.475, RADIUS = 0.385;
+let speed = 0, heading = 0, steer = 0, spin = 0;
+const held = (...codes) => codes.some(c => keys.has(c));
+const clock = new THREE.Timer();
+const lastPosition = new THREE.Vector3();
+
+function drive(dt) {
+  const gas = held('ArrowUp', 'KeyW') ? 1 : 0, back = held('ArrowDown', 'KeyS') ? 1 : 0, handbrake = held('Space');
+  if ((gas || back) && !chase) { chase = true; orbit.enabled = false; }
+  const braking = handbrake || (back && speed > .5) || (gas && speed < -.5);
+  if (braking) speed -= Math.sign(speed) * Math.min(Math.abs(speed), 18 * dt);
+  else speed += (gas * 9 - back * 5) * dt;
+  speed = THREE.MathUtils.clamp(speed * (1 - .25 * dt), -7, 36);
+  if (!gas && !back && Math.abs(speed) < .15) speed = 0;
+
+  const turn = (held('ArrowLeft', 'KeyA') ? 1 : 0) - (held('ArrowRight', 'KeyD') ? 1 : 0);
+  steer = THREE.MathUtils.damp(steer, turn * .55 / (1 + Math.abs(speed) / 18), 9, dt);
+  heading += speed / WHEELBASE * Math.tan(steer) * dt;
+  car.rotation.y = heading;
+  car.position.x += Math.sin(heading) * speed * dt;
+  car.position.z += Math.cos(heading) * speed * dt;
+
+  spin += speed / RADIUS * dt;
+  wheels.forEach((wheel, i) => wheel.rotation.set(handbrake && i > 1 ? wheel.rotation.x : spin, i < 2 ? steer : 0, 0));
+
+  materials.taillights.emissiveIntensity = braking ? 4 : 1;
+  materials.reverse_lights.emissive.set(speed < -.1 ? 0xffffff : 0x000000);
+}
+
+renderer.setAnimationLoop(time => {
+  clock.update(time);
+  const dt = Math.min(clock.getDelta(), .05);
+  lastPosition.copy(car.position);
+  drive(dt);
+  const moved = car.position.clone().sub(lastPosition);
+  if (chase) {
+    const behind = new THREE.Vector3(-Math.sin(heading) * 7.5, 3.1, -Math.cos(heading) * 7.5).add(car.position);
+    camera.position.add(moved).lerp(behind, 1 - Math.exp(-4 * dt));
+    camera.lookAt(car.position.x, car.position.y + .8, car.position.z);
+  } else {
+    camera.position.add(moved);
+    orbit.target.add(moved);
+    orbit.update();
+  }
+  sun.position.copy(car.position).add(new THREE.Vector3(6, 11, 4));
+  sun.target.position.copy(car.position);
+  ground.position.set(Math.round(car.position.x / 4) * 4, 0, Math.round(car.position.z / 4) * 4);   // endless
+  document.getElementById('speed').textContent = `${Math.round(Math.abs(speed) * 3.6)} km/h`;
+  renderer.render(scene, camera);
+});
+
+window.rally = { car, wheels, materials, get speed() { return speed; }, get steer() { return steer; } };
+document.getElementById('help').innerHTML =
+  '<b>Arrows / WASD</b> drive &nbsp; <b>Space</b> handbrake &nbsp; <b>R</b> reset<br>' +
+  '<b>C</b> chase camera &nbsp; <b>1-5</b> showroom views &nbsp; drag to look around';
+</script>
+</body>
+</html>
