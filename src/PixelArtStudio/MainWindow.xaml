@@ -69,6 +69,7 @@
                 <Separator />
                 <MenuItem Header="_Import Sprite Sheet..." Command="{Binding ImportSheetCommand}" />
                 <MenuItem Header="_Export..." Command="{Binding ExportCommand}" InputGestureText="Ctrl+E" />
+                <MenuItem Header="3D _Model (Sprite Stack)..." Command="{Binding ShowModelCommand}" InputGestureText="Ctrl+M" />
                 <Separator />
                 <MenuItem Header="E_xit" Click="OnExit" />
             </MenuItem>
@@ -157,7 +158,9 @@
                 <Button Content="New" Command="{Binding NewCommand}" Style="{StaticResource SmallButton}" ToolTip="New sprite (Ctrl+N)" />
                 <Button Content="Open" Command="{Binding OpenCommand}" Style="{StaticResource SmallButton}" ToolTip="Open a sprite or image (Ctrl+O)" />
                 <Button Content="Save" Command="{Binding SaveCommand}" Style="{StaticResource SmallButton}" ToolTip="Save (Ctrl+S)" />
-                <Button Content="Export" Command="{Binding ExportCommand}" Style="{StaticResource SmallButton}" ToolTip="Export PNG, GIF, APNG, WebP, sprite sheet (Ctrl+E)" Margin="0,0,16,4" />
+                <Button Content="Export" Command="{Binding ExportCommand}" Style="{StaticResource SmallButton}" ToolTip="Export PNG, GIF, APNG, WebP, sprite sheet (Ctrl+E)" />
+                <Button Content="3D model" Command="{Binding ShowModelCommand}" Style="{StaticResource SmallButton}"
+                        ToolTip="Stack the frames or layers into a 3D model and export it for three.js (Ctrl+M)" Margin="0,0,16,4" />
                 <Button Content="Undo" Command="{Binding UndoCommand}" Style="{StaticResource SmallButton}" ToolTip="Undo (Ctrl+Z)" />
                 <Button Content="Redo" Command="{Binding RedoCommand}" Style="{StaticResource SmallButton}" ToolTip="Redo (Ctrl+Y)" Margin="0,0,16,4" />
                 <Button Content="−" Command="{Binding ZoomOutCommand}" Style="{StaticResource SmallButton}" ToolTip="Zoom out (Ctrl+wheel)" />

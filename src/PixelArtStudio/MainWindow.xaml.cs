@@ -124,6 +124,7 @@ public partial class MainWindow : Window
                 Key.O => _vm.OpenCommand,
                 Key.S => _vm.SaveCommand,
                 Key.E => _vm.ExportCommand,
+                Key.M => _vm.ShowModelCommand,
                 Key.Z when !typing => _vm.UndoCommand,
                 Key.Y when !typing => _vm.RedoCommand,
                 Key.C when !typing => _vm.CopyCommand,

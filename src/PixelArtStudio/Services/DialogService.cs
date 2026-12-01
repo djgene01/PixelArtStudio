@@ -3,6 +3,7 @@ using Microsoft.Win32;
 using PixelArtStudio.Core.IO;
 using PixelArtStudio.Core.Model;
 using PixelArtStudio.Dialogs;
+using PixelArtStudio.ViewModels;
 
 namespace PixelArtStudio.Services;
 
@@ -22,10 +23,10 @@ public sealed class DialogService
         return dialog.ShowDialog(Owner) == true ? dialog.FileName : null;
     }
 
-    public string? SaveFile(string filter, string title, string fileName)
+    public string? SaveFile(string filter, string title, string fileName, Window? owner = null)
     {
         var dialog = new SaveFileDialog { Filter = filter, Title = title, FileName = fileName, OverwritePrompt = true };
-        return dialog.ShowDialog(Owner) == true ? dialog.FileName : null;
+        return dialog.ShowDialog(owner ?? Owner) == true ? dialog.FileName : null;
     }
 
     public MessageBoxResult Ask(string message, string title, MessageBoxButton buttons) =>
@@ -62,6 +63,22 @@ public sealed class DialogService
     {
         var dialog = new ExportDialog(frameCount, currentFrame, hasCycles, tags, describe) { Owner = Owner };
         return dialog.ShowDialog() == true ? dialog.Options : null;
+    }
+
+    private ModelWindow? _modelWindow;
+
+    /// <summary>Opens the sprite-stack 3D model window, or brings it forward when it is already open.</summary>
+    public void ShowModelWindow(MainViewModel editor)
+    {
+        if (_modelWindow == null)
+        {
+            _modelWindow = new ModelWindow(editor, this) { Owner = Owner };
+            _modelWindow.Closed += (_, _) => _modelWindow = null;
+            _modelWindow.Show();
+            return;
+        }
+        if (_modelWindow.WindowState == WindowState.Minimized) _modelWindow.WindowState = WindowState.Normal;
+        _modelWindow.Activate();
     }
 
     public (uint Color, bool Inner, bool Corners, bool AllFrames)? AskOutline(string colorHex)

@@ -4,6 +4,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using PixelArtStudio.Core.Drawing;
 using PixelArtStudio.Core.History;
+using PixelArtStudio.Core.IO;
 using PixelArtStudio.Core.Model;
 using static PixelArtStudio.Mcp.Tools.ToolHelpers;
 
@@ -290,6 +291,96 @@ public sealed class ArtTools(IStudioSession session)
         if (dx == 0 && dy == 0) throw new McpException("dx and dy cannot both be 0.");
         return ApplyEffect("Drop shadow", all_frames, frame, layer, x, y, width, height,
             (cel, region, recorder) => Effects.DropShadow(cel, c, dx, dy, region, recorder));
+    }
+
+    [McpServerTool(Name = "pixelate_image")]
+    [Description("Turns a picture file into pixel art on a cel: shrinks it to fit the box (keeping its proportions) by averaging, " +
+                 "optionally cuts out a plain background, and limits it to a small palette. Use it to start from a reference image " +
+                 "instead of drawing a complex subject from memory, then refine the result with draw and view_frame. " +
+                 "Transparent pixels (a removed background) leave the cel unchanged; the rest is placed centred in the canvas. " +
+                 "With set_palette it also replaces the palette (a second undo step), sorted dark to light.")]
+    public async Task<string> PixelateImage(
+        [Description("Absolute path of a PNG, BMP, GIF or WebP image (the first frame is used).")] string path,
+        [Description("Largest width of the result in pixels. Default and limit: the canvas width.")] int? width = null,
+        [Description("Largest height of the result in pixels. Default and limit: the canvas height.")] int? height = null,
+        [Description("Number of colours to reduce to, 1-256. Default 16. Ignored with use_current_palette.")] int max_colors = 16,
+        [Description("Match the current palette instead of building a new one. Default false.")] bool use_current_palette = false,
+        [Description("Bayer dither 0 (none), 25, 50 or 75 while matching colours. Default 0: flat bands look cleaner.")] int dither = 0,
+        [Description("Make the plain background transparent: the colour that fills the picture's edge, wherever it touches the edge. Default false.")] bool remove_background = false,
+        [Description("How far a pixel's colour may differ from the background colour (0-255 per channel) and still be removed. Default 40.")] int background_tolerance = 40,
+        [Description("Replace the palette with the result's colours. Default true; ignored with use_current_palette. Refused when colour cycles exist.")] bool set_palette = true,
+        [Description("Frame index. Default: the active frame.")] int? frame = null,
+        [Description("Layer index (0 is the bottom). Default: the active layer.")] int? layer = null)
+    {
+        CheckAbsolute(path);
+        if (!File.Exists(path)) throw new McpException($"File not found: {path}");
+        if (max_colors < 1 || max_colors > Pixelate.MaxColors) throw new McpException($"max_colors must be 1 to {Pixelate.MaxColors}.");
+        if (dither is not (0 or 25 or 50 or 75)) throw new McpException($"dither must be 0, 25, 50 or 75 (got {dither}).");
+        if (background_tolerance is < 0 or > 255) throw new McpException("background_tolerance must be 0 to 255.");
+        if (width is < 1 || height is < 1) throw new McpException("width and height must be at least 1.");
+
+        PixelBuffer source;
+        try
+        {
+            source = await Task.Run(() => ImageImporter.LoadPixels(path));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            throw new McpException($"Could not load {path}: {ex.Message}", ex);
+        }
+
+        var (f, l, canvasWidth, canvasHeight, current) = await session.RunAsync(e =>
+        {
+            int fi = Frame(e, frame), li = Layer(e, layer);
+            RefuseLocked(e, li);
+            if (set_palette && !use_current_palette && e.Document.Cycles.Count > 0)
+                throw new McpException("The sprite has colour cycles, which refer to palette slots. Use use_current_palette or set_palette=false.");
+            return (fi, li, e.Document.Width, e.Document.Height, e.Document.Palette.Colors.Select(c => c | 0xFF000000).ToList());
+        });
+        if (use_current_palette && current.Count == 0) throw new McpException("The palette is empty.");
+
+        int boxWidth = Math.Min(width ?? canvasWidth, canvasWidth), boxHeight = Math.Min(height ?? canvasHeight, canvasHeight);
+        double scale = Math.Min((double)boxWidth / source.Width, (double)boxHeight / source.Height);
+        int w = Math.Clamp((int)Math.Round(source.Width * scale), 1, boxWidth), h = Math.Clamp((int)Math.Round(source.Height * scale), 1, boxHeight);
+
+        int removed = 0;
+        var (result, palette) = await Task.Run(() =>
+        {
+            var image = Pixelate.Shrink(source, w, h);
+            if (remove_background) removed = Pixelate.RemoveBackground(image, background_tolerance);
+            var colors = use_current_palette ? current : Pixelate.BuildPalette(image, max_colors);
+            if (colors.Count == 0) throw new McpException("The picture has no visible pixels.");
+            return (image, Pixelate.Remap(image, colors, dither));
+        });
+
+        int x0 = (canvasWidth - w) / 2, y0 = (canvasHeight - h) / 2;
+        return await session.RunAsync(e =>
+        {
+            RefuseLocked(e, l);
+            int painted = 0;
+            e.EditCel("Pixelate image", f, l, (cel, recorder) =>
+            {
+                for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    uint p = result.Pixels[y * w + x];
+                    if (p >> 24 == 0) continue;
+                    recorder.BeforeWrite(x0 + x, y0 + y);
+                    cel.Set(x0 + x, y0 + y, p);
+                    painted++;
+                }
+            });
+            bool paletteSet = set_palette && !use_current_palette;
+            if (paletteSet)
+            {
+                var replacement = new Palette();
+                replacement.Colors.AddRange(palette);
+                e.EditMeta("Set palette", doc => doc.Palette = replacement);
+            }
+            return $"Pixelated {Path.GetFileName(path)} ({source.Width}x{source.Height}) to {w}x{h} at ({x0}, {y0}) on frame {f}, {LayerLabel(e, l)}: " +
+                   $"{painted} pixel(s), {palette.Count} colour(s)" + (removed > 0 ? $", {removed} background pixel(s) removed" : "") +
+                   (paletteSet ? ", palette replaced" : "") + ". Palette: " + string.Join(" ", palette.Select(c => $"#{c & 0xFFFFFF:X6}")) + ".";
+        });
     }
 
     private Task<string> ApplyEffect(string name, bool allFrames, int? frame, int? layer, int? x, int? y, int? width, int? height,

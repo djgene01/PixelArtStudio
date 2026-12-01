@@ -34,12 +34,18 @@ public static class McpHost
         To paint a cycle's slots in order (auras, waterfalls, ripples), use gradient_fill with cycle: linear,
         radial (repeat for rings) or distance (inward from a shape's edge). ping_pong and offset vary the motion;
         export reports the loop length and image count, so retime cycles whose loops do not line up.
+        To start from a picture instead of drawing from memory, use pixelate_image (shrinks it, optional background
+        removal, limits it to a palette), then refine with draw and check with view_frame.
         Built-ins instead of hand-written code: draw_text (pixel fonts with outline and shadow), gradient_fill
         (dithered, palette-only), outline and drop_shadow, draw ops with dither 25/50/75.
         Animation: add_frame linked=true or link_cels for layers that do not change (one shared cel), set_tag for
         named ranges (export tag or split_by_tags), tween_layer to move a layer over frames.
         Layers: set_layer locked/blend (add, screen, multiply)/group; locked layers refuse edits until unlocked.
         add_reference_image adds a locked tracing layer that is never exported. export format ico writes icons.
+        3D models (sprite stacking, for three.js): draw horizontal slices seen from above, bottom to top, one per
+        frame (frame 0 is the floor; canvas bottom is the front) or one per layer. Keep the object centred and each
+        feature at least 2 px wide, start a slice with add_frame duplicate_of the one below and adjust it, check with
+        view_stack from several angles, then export_model writes a .glb (write_viewer adds a preview web page).
         add_color_cycle layers:[n] limits a cycle to some layers, so the same colours elsewhere stay still (and two
         cycles on different layers may share colours). interpolation dither glides between steps using palette
         colours only; blend fades but adds colours outside the palette.
@@ -80,7 +86,8 @@ public static class McpHost
             .WithTools<LayerTools>()
             .WithTools<CanvasTools>()
             .WithTools<ArtTools>()
-            .WithTools<AnimationTools>();
+            .WithTools<AnimationTools>()
+            .WithTools<StackTools>();
 
         var app = builder.Build();
         app.Use(async (context, next) =>

@@ -183,6 +183,16 @@ public sealed partial class MainViewModel
         }
     }
 
+    [RelayCommand]
+    private void ShowModel() => _dialogs.ShowModelWindow(this);
+
+    /// <summary>A copy of the sprite as it looks now, with any pending edit placed, safe to read on another thread.</summary>
+    public SpriteDocument SnapshotForExport()
+    {
+        FinishPendingEdits();
+        return Document.Clone();
+    }
+
     private void AddRecent(string path)
     {
         RemoveRecent(path, save: false);

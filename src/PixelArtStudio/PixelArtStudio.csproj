@@ -16,11 +16,22 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <Version>1.4.1</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <!-- The .NET patch release shipped inside self-contained builds, whatever the build machine's SDK bundles. Only raise it. -->
+    <ShippedRuntimeVersion>10.0.15</ShippedRuntimeVersion>
   </PropertyGroup>
+
+  <Target Name="UseShippedRuntime" BeforeTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <KnownFrameworkReference Condition="'%(TargetFramework)' == 'net10.0'">
+        <LatestRuntimeFrameworkVersion>$(ShippedRuntimeVersion)</LatestRuntimeFrameworkVersion>
+      </KnownFrameworkReference>
+    </ItemGroup>
+  </Target>
 
 </Project>
