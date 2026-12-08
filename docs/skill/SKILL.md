@@ -124,6 +124,25 @@ The sprite can become a 3D model: every frame (or every layer) is one horizontal
   keep several models in one sprite.
 - Pixels under half opacity are empty and colour cycles are not applied.
 
+### Rigging a model (rigid parts that move)
+
+Use this when parts of the model must move (limbs, a head, a flag): one layer per rigid part, then a rig.
+
+1. Build the slices first, one layer per part. Keep each part's pixels the same in every slice it occupies.
+2. `set_stack_rig` with bones: `name`, `parent` (omit for the root), `pivot` `[x, height in slices, canvas y]` and `layers` (the layer indices the bone draws). A parent must be another bone in the rig; the list order does not matter.
+3. `set_stack_animation` per clip: `name`, `keys` (`[{"t":0,"bone":"arm_r","r":[0,0,0]}, ...]`, `t` in ms, `r` degrees about the pivot, `d` offset in voxels) and `loop`.
+4. `view_stack_pose` with `animation` and `times_ms` (up to 12 times) after each animation. Look at the image before you export.
+5. `export_model` (voxels). A rigged sprite exports a bone hierarchy and glTF animations automatically.
+
+Pitfalls:
+- Pivot coordinates are `[canvas x, height in slices, canvas y]`, not `[x, y, z]` of the model. The canvas bottom is the front, so a limb at the front has a large canvas y.
+- The model faces +Z (the canvas bottom). Its left is +X, so the right arm sits at small x.
+- `Rx` positive swings a hanging limb backwards (toward -Z). `Rz` negative raises the right arm outward; `Rz` positive raises the left arm.
+- A looping animation needs identical first and last keys, or it jumps when it wraps.
+- Gaps at a joint usually mean the pivot is not on the joint. Put it where the part meets its parent.
+- Validation rejects a parent that is not a bone, a parent cycle, and a layer drawn by two bones.
+- Planes export ignores the rig. Use voxels for animated models.
+
 ## 8. Check before you show, then save and export
 
 Before you present anything, look at it as a stranger would:

@@ -68,6 +68,9 @@ public sealed class SpriteDocument
 
     public const int MaxWindRigs = 16;
 
+    /// <summary>The skeleton of rigid parts for the sprite-stacked 3D model, or null when there is none.</summary>
+    public StackRig? StackRig { get; set; }
+
     public static void ValidateSize(int width, int height)
     {
         if (width < 1 || height < 1 || width > MaxSize || height > MaxSize)
@@ -100,6 +103,15 @@ public sealed class SpriteDocument
         NormalizeTags();
         NormalizeGroups();
         NormalizeWindRigs();
+        NormalizeStackRig();
+    }
+
+    /// <summary>Repairs the stack rig (see <see cref="StackRig.Normalize"/>) and drops it when no bone is left.</summary>
+    public void NormalizeStackRig()
+    {
+        if (StackRig == null) return;
+        StackRig.Normalize(Layers.Count);
+        if (StackRig.Bones.Count == 0) StackRig = null;
     }
 
     /// <summary>Drops wind rigs whose layer does not exist or that have no usable bone, and clamps the rest.</summary>
@@ -122,6 +134,9 @@ public sealed class SpriteDocument
             if (map(WindRigs[i].Layer) is { } layer) WindRigs[i].Layer = layer;
             else WindRigs.RemoveAt(i);
         }
+        // A bone loses a removed layer and keeps the others at their new indices.
+        if (StackRig is { } stack)
+            foreach (var bone in stack.Bones) bone.Layers = bone.Layers.Select(map).OfType<int>().ToList();
     }
 
     /// <summary>Clamps every cycle to the palette and drops cycles with fewer than two slots.</summary>
@@ -644,6 +659,7 @@ public sealed class SpriteDocument
         copy.Groups.AddRange(Groups.Select(g => g.Clone()));
         copy.Tags.AddRange(Tags.Select(t => t.Clone()));
         copy.WindRigs.AddRange(WindRigs.Select(r => r.Clone()));
+        copy.StackRig = StackRig?.Clone();
         return copy;
     }
 
@@ -666,6 +682,7 @@ public sealed class SpriteDocument
         Tags.AddRange(copy.Tags);
         WindRigs.Clear();
         WindRigs.AddRange(copy.WindRigs);
+        StackRig = copy.StackRig;
     }
 
     /// <summary>A map from original to transformed cels, so a cel linked into several frames is transformed once.</summary>

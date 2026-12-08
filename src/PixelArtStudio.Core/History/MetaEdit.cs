@@ -13,6 +13,7 @@ public sealed class DocumentMeta
     private List<LayerGroup> _groups = [];
     private List<FrameTag> _tags = [];
     private List<WindRig> _windRigs = [];
+    private StackRig? _stackRig;
     private List<int> _durations = [];
 
     public static DocumentMeta Capture(SpriteDocument doc) => new()
@@ -23,6 +24,7 @@ public sealed class DocumentMeta
         _groups = doc.Groups.Select(g => g.Clone()).ToList(),
         _tags = doc.Tags.Select(t => t.Clone()).ToList(),
         _windRigs = doc.WindRigs.Select(r => r.Clone()).ToList(),
+        _stackRig = doc.StackRig?.Clone(),
         _durations = doc.Frames.Select(f => f.DurationMs).ToList(),
     };
 
@@ -38,6 +40,7 @@ public sealed class DocumentMeta
         doc.Tags.AddRange(_tags.Select(t => t.Clone()));
         doc.WindRigs.Clear();
         doc.WindRigs.AddRange(_windRigs.Select(r => r.Clone()));
+        doc.StackRig = _stackRig?.Clone();
         for (int i = 0; i < Math.Min(_layers.Count, doc.Layers.Count); i++)
         {
             var (layer, saved) = (doc.Layers[i], _layers[i]);
@@ -54,7 +57,10 @@ public sealed class DocumentMeta
     }
 
     internal long SizeBytes => 256 + _palette.Colors.Count * sizeof(uint) + _cycles.Count * 64 + _layers.Count * 96 +
-                               _groups.Count * 64 + _tags.Count * 64 + _windRigs.Sum(r => 96 + r.Bones.Sum(b => 48 + b.Points.Count * 16)) + _durations.Count * sizeof(int);
+                               _groups.Count * 64 + _tags.Count * 64 + _windRigs.Sum(r => 96 + r.Bones.Sum(b => 48 + b.Points.Count * 16)) +
+                               (_stackRig == null ? 0 : 64 + _stackRig.Bones.Sum(b => 96 + b.Layers.Count * sizeof(int)) +
+                                   _stackRig.Animations.Sum(a => 64 + a.Keys.Count * 64)) +
+                               _durations.Count * sizeof(int);
 }
 
 /// <summary>An undo step for changes that touch no pixels, so no cels are copied.</summary>

@@ -55,6 +55,11 @@ public static class McpHost
         view_flow_field shows the guides and the flow direction before you fill.
         Wind sway: set_wind_rig with bones (point lists from base to tip) on one layer, view_wind_pose to preview a
         time, bake_wind to write the looping frames (time 0 is the rest pose, so a rig can be retuned and baked again), remove_wind_rig to drop a rig.
+        Stack rigs (rigged 3D models): with a sprite stacked as slices, draw each moving part on its own layer across the frames,
+        then set_stack_rig with bones whose pivots sit at the joints (pivot is [canvas x, height in slices, canvas y]) and the layers
+        each bone draws. Add poses with set_stack_animation (keys: t in ms, r rotation in degrees, d offset in voxels), and check
+        them with view_stack_pose, whose pivot markers show where the joints land. export_model then writes the animated .glb
+        (rigged=false for a plain model). get_stack_rig returns the rig as JSON to edit and set again; remove_stack_animation and remove_stack_rig drop parts of it.
         Scene recipe (a looping waterfall): 1) new_sprite, then 4 layers: background, rocks, water, foliage.
         2) set_palette with the scene colours plus 5 water slots (dark to light) and 3 spray slots, each colour used
         once. 3) add_color_cycle over the water slots with layers:[water] and interpolation:dither. 4) flow_fill on
@@ -87,7 +92,8 @@ public static class McpHost
             .WithTools<CanvasTools>()
             .WithTools<ArtTools>()
             .WithTools<AnimationTools>()
-            .WithTools<StackTools>();
+            .WithTools<StackTools>()
+            .WithTools<RigTools>();
 
         var app = builder.Build();
         app.Use(async (context, next) =>

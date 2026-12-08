@@ -117,6 +117,54 @@ public sealed class VoxelModel
         return Trim(doc.Width, doc.Height, options.Thickness, full);
     }
 
+    /// <summary>
+    /// Builds frame slices (frame <paramref name="options"/>.FirstFrame up to LastFrame, bottom first) from only the given
+    /// layers, for rigid parts. Each slice composites those layers in document order with their effective opacity; hidden
+    /// and reference layers are skipped. With <paramref name="trim"/> false the model keeps the whole canvas and every
+    /// slice, and may be empty; with true it is trimmed like <see cref="Build"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The frame range or thickness is invalid, or the model would be too large.</exception>
+    public static VoxelModel BuildLayers(SpriteDocument doc, StackOptions options, IReadOnlyCollection<int> layers, bool trim)
+    {
+        if (options.Thickness is < 1 or > StackOptions.MaxThickness)
+            throw new InvalidOperationException($"Slice thickness must be 1 to {StackOptions.MaxThickness}.");
+        int last = options.LastFrame < 0 ? doc.Frames.Count - 1 : options.LastFrame;
+        int first = options.FirstFrame;
+        if (first < 0 || last >= doc.Frames.Count || last < first)
+            throw new InvalidOperationException($"The frame range must lie within frames 1 to {doc.Frames.Count}.");
+        int count = last - first + 1;
+
+        long cells = (long)doc.Width * doc.Height * count;
+        if (cells > MaxCells || (long)count * options.Thickness > MaxHeight)
+            throw new InvalidOperationException(
+                $"A {doc.Width}x{doc.Height} sprite with {count} slice(s), each {options.Thickness} voxel(s) thick, is too large for a 3D model.");
+
+        var drawn = Enumerable.Range(0, doc.Layers.Count)
+            .Where(l => layers.Contains(l) && !doc.Layers[l].IsReference && doc.EffectiveVisible(doc.Layers[l]))
+            .ToList();
+        var full = new uint[count][];
+        for (int s = 0; s < count; s++)
+        {
+            var canvas = new PixelBuffer(doc.Width, doc.Height);
+            foreach (int l in drawn)
+                Compositor.BlendOnto(canvas, doc.GetCel(first + s, l), doc.EffectiveOpacity(doc.Layers[l]), doc.Layers[l].Blend);
+            full[s] = Solid(canvas.Pixels, 1.0);
+        }
+        return trim ? Trim(doc.Width, doc.Height, options.Thickness, full) : new VoxelModel(doc.Width, doc.Height, options.Thickness, full);
+    }
+
+    /// <summary>A thickness-1 model from cells in the order <see cref="Get"/> reads them: slice by slice, then z, then x.</summary>
+    /// <exception cref="ArgumentException">The cell count is not width x depth x height.</exception>
+    public static VoxelModel FromCells(int width, int depth, int height, uint[] cells)
+    {
+        if (width < 0 || depth < 0 || height < 0) throw new ArgumentException("Sizes cannot be negative.");
+        int area = width * depth;
+        if ((long)area * height != cells.Length) throw new ArgumentException($"Expected {(long)area * height} cells, got {cells.Length}.", nameof(cells));
+        var slices = new uint[height][];
+        for (int s = 0; s < height; s++) slices[s] = cells.AsSpan(s * area, area).ToArray();
+        return new VoxelModel(width, depth, 1, slices);
+    }
+
     private static uint[] LayerSlice(SpriteDocument doc, int frame, int index)
     {
         var layer = doc.Layers[index];
