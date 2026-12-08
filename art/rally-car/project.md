@@ -55,12 +55,12 @@ orange and purple, with numbers 7, 3, 5 and 9) are used by the Micro Rally game.
 
 The demo pages load three.js from the internet.
 
-## Status (1 December 2026)
+## Status (8 December 2026)
 
 | Item | State |
 | --- | --- |
-| Tarmac car | Done and committed (branch `feature/flow-cycling-wind-rig`, not pushed) |
-| Gravel car | Done and committed on the same branch, not pushed |
+| Tarmac car | Done and merged into `main` |
+| Gravel car | Done and merged into `main` |
 | ShareSpace | Tarmac and four gravel liveries uploaded to the **Micro Rally** collection |
 | Micro Rally game | Uses the gravel car in four colours (the `MicroRally` project, with its own copy of the script) |
 
@@ -87,6 +87,5 @@ ShareSpace models:
 
 ## Possible next steps
 
-- Push the branch.
 - A lower-detail version for distant cars.
 - More liveries.
