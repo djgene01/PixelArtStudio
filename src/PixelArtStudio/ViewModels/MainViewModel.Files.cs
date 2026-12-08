@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using CommunityToolkit.Mvvm.Input;
+using PixelArtStudio.Core.Drawing;
 using PixelArtStudio.Core.IO;
 using PixelArtStudio.Core.Model;
 using PixelArtStudio.Services;
@@ -55,12 +56,14 @@ public sealed partial class MainViewModel
                 LoadDocument(ProjectFile.Load(path), path, StripExtension(path));
                 AddRecent(path);
                 StatusMessage = $"Opened {Path.GetFileName(path)}";
+                AnnounceCycleWarnings();
             }
             else
             {
                 var doc = ImageImporter.LoadDocument(path);
                 LoadDocument(doc, null, StripExtension(path));
                 StatusMessage = $"Imported {Path.GetFileName(path)} ({doc.Frames.Count} frame(s)). Save to keep it as a .pxs sprite.";
+                AnnounceCycleWarnings();
             }
         }
         catch (Exception ex)
@@ -93,7 +96,7 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex)
         {
-            _dialogs.ShowError($"Could not save {Path.GetFileName(path)}.\n\n{ex.Message}");
+            _dialogs.ShowError($"Could not save {Path.GetFileName(path)}.\n\n{ex.Message}\n\nThe previous file was not changed.");
             return false;
         }
         AfterSave(path);
@@ -106,6 +109,7 @@ public sealed partial class MainViewModel
         _documentName = StripExtension(path);
         FilePath = path;
         History.MarkSaved();
+        _autosave?.Discard();
         AddRecent(path);
         StatusMessage = $"Saved {Path.GetFileName(path)}";
     }
@@ -136,7 +140,10 @@ public sealed partial class MainViewModel
         FinishPendingEdits();
         StopPlayback();
         bool hasCycles = Document.Cycles.Any(c => c.Enabled);
-        if (_dialogs.AskExport(Document.Frames.Count, _activeFrame, hasCycles) is not { } options) return;
+        var tags = Document.Tags.Select(t => (t.Name, t.First, t.Last)).ToList();
+        var doc = Document;
+        if (_dialogs.AskExport(Document.Frames.Count, _activeFrame, hasCycles, tags,
+                (first, last) => CycleTimeline.Describe(doc, first, last)) is not { } options) return;
 
         string ext = ImageExporter.Extension(options.Format);
         string label = options.Format switch
@@ -144,6 +151,7 @@ public sealed partial class MainViewModel
             ExportFormat.Gif => "GIF image",
             ExportFormat.WebP => "WebP image",
             ExportFormat.Bmp => "Bitmap image",
+            ExportFormat.Ico => "Icon",
             _ => "PNG image",
         };
         string? path = _dialogs.SaveFile($"{label} (*{ext})|*{ext}", "Export", _documentName + ext);
@@ -173,6 +181,16 @@ public sealed partial class MainViewModel
         {
             IsBusy = false;
         }
+    }
+
+    [RelayCommand]
+    private void ShowModel() => _dialogs.ShowModelWindow(this);
+
+    /// <summary>A copy of the sprite as it looks now, with any pending edit placed, safe to read on another thread.</summary>
+    public SpriteDocument SnapshotForExport()
+    {
+        FinishPendingEdits();
+        return Document.Clone();
     }
 
     private void AddRecent(string path)

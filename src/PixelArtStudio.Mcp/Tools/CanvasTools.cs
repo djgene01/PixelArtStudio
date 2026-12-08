@@ -36,7 +36,8 @@ public sealed class CanvasTools(IStudioSession session)
         return session.RunAsync(e =>
         {
             var (oldW, oldH) = (e.Document.Width, e.Document.Height);
-            CheckBudget(width, height, e.Document.Layers.Count, e.Document.Frames.Count);
+            if (!SpriteDocument.FitsBudgetCels(width, height, e.Document.DistinctCels().Count()))
+                throw new McpException(SpriteDocument.BudgetMessage(width, height, e.Document.Layers.Count, e.Document.Frames.Count));
             e.EditDocument("Resize canvas", doc => doc.Resize(width, height, where));
             return $"Resized the canvas from {oldW}x{oldH} to {width}x{height}.";
         });
@@ -99,7 +100,7 @@ public sealed class CanvasTools(IStudioSession session)
             });
             int dropped = cyclesBefore - e.Document.Cycles.Count;
             return $"The palette has {palette.Colors.Count} colour(s)." +
-                   (dropped > 0 ? $" {dropped} colour cycle(s) no longer fit and were removed." : "");
+                   (dropped > 0 ? $" {dropped} colour cycle(s) no longer fit and were removed." : "") + CycleWarningText(e.Document);
         });
     }
 
@@ -113,9 +114,18 @@ public sealed class CanvasTools(IStudioSession session)
         [Description("Last palette slot (inclusive); the range needs at least 2 slots.")] int last,
         [Description("Milliseconds per one-slot step, 20-10000 (rounded to 10).")] int step_ms = ColorCycle.DefaultStepMs,
         [Description("Rotate towards lower slots instead of higher ones.")] bool reverse = false,
-        [Description("Name shown in the app. Default: Cycle N.")] string? name = null)
+        [Description("Name shown in the app. Default: Cycle N.")] string? name = null,
+        [Description("Go forwards then back again (0, 1, ..., n-1, ..., 1) instead of wrapping round.")] bool ping_pong = false,
+        [Description("Steps the cycle starts ahead, to run cycles of the same speed out of phase. Default 0.")] int offset = 0,
+        [Description("How it moves between steps: step (jump, default), dither (glides with an ordered dither, palette colours only) " +
+                     "or blend (fades, adds in-between colours).")] string interpolation = "step",
+        [Description("In-between images per step for dither and blend, 1-16. Default 4.")] int sub_steps = ColorCycle.DefaultSubSteps,
+        [Description("Layer indices the cycle applies to, e.g. [2] for a water layer, so the same colours elsewhere stay still. " +
+                     "Omit (or []) for every layer.")] int[]? layers = null)
     {
         CheckStep(step_ms);
+        var mode = ParseInterpolation(interpolation);
+        CheckSubSteps(sub_steps);
         return session.RunAsync(e =>
         {
             var doc = e.Document;
@@ -124,6 +134,7 @@ public sealed class CanvasTools(IStudioSession session)
             CheckIndex(last, count, "last");
             if (last <= first) throw new McpException($"last ({last}) must be greater than first ({first}); a cycle needs at least 2 slots.");
             if (doc.Cycles.Count >= SpriteDocument.MaxCycles) throw new McpException($"A sprite can have at most {SpriteDocument.MaxCycles} colour cycles.");
+            var scope = LayerScope(layers, doc);
 
             var cycle = new ColorCycle
             {
@@ -132,12 +143,18 @@ public sealed class CanvasTools(IStudioSession session)
                 Last = last,
                 StepMs = step_ms,
                 Reverse = reverse,
+                PingPong = ping_pong,
+                Offset = offset,
+                Interpolation = mode,
+                SubSteps = sub_steps,
+                Layers = scope,
             };
             e.EditMeta("Add colour cycle", d => d.Cycles.Add(cycle.Clone()));
-            var colors = doc.Palette.Colors.Skip(first).Take(last - first + 1).ToList();
-            string warning = colors.Distinct().Count() < colors.Count ? " Warning: the range has duplicate colours; the first slot of each wins." : "";
+            var colors = doc.Palette.Range(first, last);
             return $"Added colour cycle {doc.Cycles.Count - 1} '{cycle.Name}': slots {first}-{last} " +
-                   $"({string.Join(", ", colors.Select(ColorUtil.ToHex))}), {cycle.StepMs} ms per step{(reverse ? ", reversed" : "")}.{warning}";
+                   $"({string.Join(", ", colors.Select(ColorUtil.ToHex))}), {cycle.StepMs} ms per step{(reverse ? ", reversed" : "")}" +
+                   $"{(ping_pong ? ", ping-pong" : "")}{(offset != 0 ? $", offset {offset}" : "")}{InterpolationText(cycle)}{ScopeText(cycle)}. One loop takes {(long)cycle.StepMs * cycle.PeriodSteps} ms." +
+                   CycleWarningText(doc);
         });
     }
 
@@ -150,32 +167,48 @@ public sealed class CanvasTools(IStudioSession session)
             CheckIndex(index, e.Document.Cycles.Count, "index");
             string cycleName = e.Document.Cycles[index].Name;
             e.EditMeta("Remove colour cycle", d => d.Cycles.RemoveAt(index));
-            return $"Removed colour cycle {index} '{cycleName}'. {e.Document.Cycles.Count} cycle(s) left.";
+            return $"Removed colour cycle {index} '{cycleName}'. {e.Document.Cycles.Count} cycle(s) left." + CycleWarningText(e.Document);
         });
 
     [McpServerTool(Name = "set_color_cycle")]
-    [Description("Changes a colour cycle's speed, direction or enabled state. Omitted values are left unchanged.")]
+    [Description("Changes a colour cycle's speed, direction, ping-pong, offset, interpolation, layers or enabled state. Omitted values are left unchanged.")]
     public Task<string> SetColorCycle(
         [Description("Cycle index (see get_state).")] int index,
         [Description("Milliseconds per one-slot step, 20-10000.")] int? step_ms = null,
         [Description("Rotate towards lower slots.")] bool? reverse = null,
-        [Description("Turn the cycle on or off.")] bool? enabled = null)
+        [Description("Turn the cycle on or off.")] bool? enabled = null,
+        [Description("Go forwards then back again instead of wrapping round.")] bool? ping_pong = null,
+        [Description("Steps the cycle starts ahead.")] int? offset = null,
+        [Description("step, dither or blend.")] string? interpolation = null,
+        [Description("In-between images per step for dither and blend, 1-16.")] int? sub_steps = null,
+        [Description("Layer indices the cycle applies to; [] for every layer.")] int[]? layers = null)
     {
         if (step_ms is { } step) CheckStep(step);
-        if (step_ms == null && reverse == null && enabled == null) throw new McpException("Pass at least one of step_ms, reverse or enabled.");
+        CycleInterpolation? mode = interpolation == null ? null : ParseInterpolation(interpolation);
+        if (sub_steps is { } sub) CheckSubSteps(sub);
+        if (step_ms == null && reverse == null && enabled == null && ping_pong == null && offset == null && mode == null && sub_steps == null &&
+            layers == null)
+            throw new McpException("Pass at least one of step_ms, reverse, enabled, ping_pong, offset, interpolation, sub_steps or layers.");
         return session.RunAsync(e =>
         {
             CheckIndex(index, e.Document.Cycles.Count, "index");
+            var scope = layers == null ? null : LayerScope(layers, e.Document);
             e.EditMeta("Colour cycle", d =>
             {
                 var c = d.Cycles[index];
                 if (step_ms is { } s) c.StepMs = s;
                 if (reverse is { } r) c.Reverse = r;
                 if (enabled is { } en) c.Enabled = en;
+                if (ping_pong is { } p) c.PingPong = p;
+                if (offset is { } o) c.Offset = o;
+                if (mode is { } m) c.Interpolation = m;
+                if (sub_steps is { } q) c.SubSteps = q;
+                if (layers != null) c.Layers = scope;
             });
             var cycle = e.Document.Cycles[index];
             return $"Colour cycle {index} '{cycle.Name}': slots {cycle.First}-{cycle.Last}, {cycle.StepMs} ms per step, " +
-                   $"reverse {cycle.Reverse}, enabled {cycle.Enabled}.";
+                   $"reverse {cycle.Reverse}, ping-pong {cycle.PingPong}, offset {cycle.Offset}, enabled {cycle.Enabled}{InterpolationText(cycle)}{ScopeText(cycle)}. " +
+                   $"One loop takes {(long)cycle.StepMs * cycle.PeriodSteps} ms." + CycleWarningText(e.Document);
         });
     }
 
@@ -209,7 +242,39 @@ public sealed class CanvasTools(IStudioSession session)
     }
 
     private static bool ContainsColor(SpriteDocument doc, uint color) =>
-        doc.Frames.SelectMany(f => f.Cels).Any(c => c.Pixels.AsSpan().Contains(color));
+        doc.DistinctCels().Any(c => c.Pixels.AsSpan().Contains(color));
+
+    private static CycleInterpolation ParseInterpolation(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "step" => CycleInterpolation.Step,
+        "blend" => CycleInterpolation.Blend,
+        "dither" => CycleInterpolation.Dither,
+        _ => throw new McpException($"interpolation must be step, blend or dither (got '{value}')."),
+    };
+
+    /// <summary>The checked, sorted layer scope, or null (every layer) for null or an empty list.</summary>
+    private static List<int>? LayerScope(int[]? layers, SpriteDocument doc)
+    {
+        if (layers == null || layers.Length == 0) return null;
+        foreach (int l in layers) CheckIndex(l, doc.Layers.Count, "layers");
+        return layers.Distinct().Order().ToList();
+    }
+
+    private static string ScopeText(ColorCycle c) =>
+        c.Layers == null ? "" : c.Layers.Count == 0 ? ", on no layer" : $", only on layer(s) {string.Join(", ", c.Layers)}";
+
+    private static void CheckSubSteps(int subSteps)
+    {
+        if (subSteps < ColorCycle.MinSubSteps || subSteps > ColorCycle.MaxSubSteps)
+            throw new McpException($"sub_steps must be {ColorCycle.MinSubSteps} to {ColorCycle.MaxSubSteps} (got {subSteps}).");
+    }
+
+    private static string InterpolationText(ColorCycle c) => c.Interpolation switch
+    {
+        CycleInterpolation.Blend => $", blend with {c.SubSteps} sub-steps (adds colours outside the palette)",
+        CycleInterpolation.Dither => $", dither with {c.SubSteps} sub-steps",
+        _ => "",
+    };
 
     private static void CheckStep(int stepMs)
     {

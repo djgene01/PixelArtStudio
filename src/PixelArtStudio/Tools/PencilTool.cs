@@ -6,7 +6,7 @@ namespace PixelArtStudio.Tools;
 /// <summary>Freehand drawing. Mouse samples are joined with lines so fast strokes have no gaps.</summary>
 public class PencilTool : ITool
 {
-    private PixelBuffer? _before;
+    private bool _active;
     private int _lastX, _lastY;
     private uint _color;
 
@@ -16,19 +16,23 @@ public class PencilTool : ITool
 
     protected virtual uint ColorFor(IToolContext ctx, PointerButton button) => ctx.ColorFor(button);
 
+    /// <summary>The paint options for this tool's strokes.</summary>
+    protected virtual PaintOptions Options(IToolContext ctx) => ctx.PaintOptions;
+
     public void OnDown(IToolContext ctx, ToolInput input)
     {
-        _before = ctx.ActiveCel.Clone();
+        ctx.BeginStroke();
+        _active = true;
         _color = ColorFor(ctx, input.Button);
         (_lastX, _lastY) = (input.X, input.Y);
-        Raster.Plot(ctx.ActiveCel, input.X, input.Y, _color, ctx.PaintOptions);
+        Raster.Plot(ctx.ActiveCel, input.X, input.Y, _color, Options(ctx));
         ctx.Invalidate(DirtyRect(ctx, input.X, input.Y, input.X, input.Y));
     }
 
     public void OnMove(IToolContext ctx, ToolInput input)
     {
-        if (_before == null || (input.X == _lastX && input.Y == _lastY)) return;
-        Raster.Line(ctx.ActiveCel, _lastX, _lastY, input.X, input.Y, _color, ctx.PaintOptions);
+        if (!_active || (input.X == _lastX && input.Y == _lastY)) return;
+        Raster.Line(ctx.ActiveCel, _lastX, _lastY, input.X, input.Y, _color, Options(ctx));
         ctx.Invalidate(DirtyRect(ctx, _lastX, _lastY, input.X, input.Y));
         (_lastX, _lastY) = (input.X, input.Y);
     }
@@ -37,9 +41,9 @@ public class PencilTool : ITool
 
     public void End(IToolContext ctx)
     {
-        if (_before == null) return;
-        ctx.Commit(Name, _before);
-        _before = null;
+        if (!_active) return;
+        _active = false;
+        ctx.Commit(Name);
     }
 
     private static RectI DirtyRect(IToolContext ctx, int x0, int y0, int x1, int y1)
@@ -55,4 +59,12 @@ public sealed class EraserTool : PencilTool
     public override ToolKind Kind => ToolKind.Eraser;
     public override string Name => "Eraser";
     protected override uint ColorFor(IToolContext ctx, PointerButton button) => ColorUtil.Transparent;
+}
+
+/// <summary>A pencil that paints a 25, 50 or 75% Bayer pattern, leaving the pixels in the gaps as they were.</summary>
+public sealed class DitherTool : PencilTool
+{
+    public override ToolKind Kind => ToolKind.Dither;
+    public override string Name => "Dither brush";
+    protected override PaintOptions Options(IToolContext ctx) => ctx.PaintOptions with { DitherLevel = ctx.DitherLevel };
 }

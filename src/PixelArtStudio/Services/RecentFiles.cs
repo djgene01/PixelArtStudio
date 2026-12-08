@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using PixelArtStudio.Core.IO;
 
 namespace PixelArtStudio.Services;
 
@@ -30,7 +31,7 @@ public static class RecentFiles
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(StorePath)!);
-            File.WriteAllText(StorePath, JsonSerializer.Serialize(paths.Take(MaxCount).ToList()));
+            SafeFile.WriteAllText(StorePath, JsonSerializer.Serialize(paths.Take(MaxCount).ToList()));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

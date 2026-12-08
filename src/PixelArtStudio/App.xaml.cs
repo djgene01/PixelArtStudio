@@ -31,12 +31,15 @@ public partial class App : Application
         if (clock.Elapsed < MinSplashTime) await Task.Delay(MinSplashTime - clock.Elapsed);
         window.Show();
         splash.Close();
-        if (e.Args.Length > 0) window.OpenFile(e.Args[0]);
+        bool recovered = window.ViewModel.OfferRecovery();
+        if (!recovered && e.Args.Length > 0) window.OpenFile(e.Args[0]);
         _ = StartMcpAsync(window.ViewModel);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // A clean exit: the user already saved or chose to discard, so the recovery copy is not needed.
+        (MainWindow as MainWindow)?.ViewModel.DiscardAutosave();
         if (_mcp is { } mcp)
         {
             // Stop on the thread pool: in-flight tool calls wait for this (UI) thread, so stopping here would deadlock.

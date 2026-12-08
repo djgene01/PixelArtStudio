@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -106,7 +107,7 @@ public sealed partial class MainViewModel
                 if (c.Last >= slot) c.Last--;
             }
         }, thumbnails: false, pixels: false);
-        WarnAboutCycles();
+        AnnounceCycleWarnings();
     }
 
     [RelayCommand]
@@ -114,7 +115,7 @@ public sealed partial class MainViewModel
     {
         ClearSwatchSelection();
         ApplyStructural("Reset palette", d => d.Palette = Palette.CreateDefault(), thumbnails: false, pixels: false);
-        WarnAboutCycles();
+        AnnounceCycleWarnings();
     }
 
     /// <summary>
@@ -153,7 +154,7 @@ public sealed partial class MainViewModel
             StatusMessage = $"Palette slot {slot} is now {ColorUtil.ToHex(newColor)}. Tick Recolour pixels to change the art as well.";
         }
         SelectSwatches(slot, slot);
-        WarnAboutCycles();
+        AnnounceCycleWarnings();
     }
 
     [RelayCommand]
@@ -193,11 +194,17 @@ public sealed partial class MainViewModel
             return;
         }
         int first = _swatchFirst, last = _swatchLast;
+        var repeated = SpriteDocument.RepeatedColors(Document.Palette.Range(first, last));
+        if (repeated.Count > 0 && _dialogs.Ask(
+                $"Palette slots {first}-{last} hold {string.Join(", ", repeated.Select(ColorUtil.ToHex))} more than once. " +
+                "Pixels of a repeated colour follow its first slot only, so they will not move through the whole cycle.\n\n" +
+                "Add the cycle anyway?", "Repeated colours", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+            return;
         var cycle = new ColorCycle { Name = $"Cycle {Document.Cycles.Count + 1}", First = first, Last = last };
         ApplyStructural("Add colour cycle", d => d.Cycles.Add(cycle), thumbnails: false, pixels: false);
         SelectedCycle = Cycles.LastOrDefault();
         StatusMessage = $"Added {cycle.Name} over palette slots {first}-{last}." + (CyclePreview ? "" : " Press F6 or Play cycles to see it.");
-        WarnAboutCycles();
+        AnnounceCycleWarnings();
     }
 
     [RelayCommand]
@@ -216,6 +223,9 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void ToggleCyclePreview() => CyclePreview = !CyclePreview;
 
+    [RelayCommand]
+    private void ToggleCycleSlots() => ShowCycleSlots = !ShowCycleSlots;
+
     /// <summary>Changes one colour cycle as an undoable step. Called by <see cref="CycleViewModel"/>.</summary>
     internal void EditCycle(int index, string name, Action<ColorCycle> change, string? mergeKey = null)
     {
@@ -223,6 +233,7 @@ public sealed partial class MainViewModel
         ApplyStructural(name, d => change(d.Cycles[index]), mergeKey, syncLists: false, thumbnails: false, pixels: false);
         Cycles[index].Sync(index, Document.Cycles[index]);
         UpdateCycleTimer();
+        AnnounceCycleWarnings();
     }
 
     /// <summary>The selected row of the colour cycle list; selecting a cycle also selects its swatches.</summary>
@@ -281,18 +292,6 @@ public sealed partial class MainViewModel
         }
     }
 
-    /// <summary>Warns in the status bar when a cycle range holds the same colour twice (only its first slot can cycle).</summary>
-    private void WarnAboutCycles()
-    {
-        foreach (var c in Document.Cycles)
-        {
-            var colors = Document.Palette.Colors.Skip(c.First).Take(c.Length).ToList();
-            if (colors.Distinct().Count() == colors.Count) continue;
-            StatusMessage = $"{c.Name} has the same colour in more than one slot; pixels of that colour follow its first slot only.";
-            return;
-        }
-    }
-
     [RelayCommand]
     private void LoadPalette()
     {
@@ -304,7 +303,7 @@ public sealed partial class MainViewModel
             if (palette.Colors.Count == 0) throw new FormatException("The file has no colours.");
             ClearSwatchSelection();
             ApplyStructural("Load palette", d => d.Palette = palette, thumbnails: false, pixels: false);
-            WarnAboutCycles();
+            AnnounceCycleWarnings();
         }
         catch (Exception ex)
         {
@@ -332,7 +331,7 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void AddFrame()
     {
-        if (!CheckBudget(Document.Width, Document.Height, Document.Layers.Count, Document.Frames.Count + 1)) return;
+        if (!CheckExtraCels(Document.Layers.Count)) return;
         int index = 0;
         ApplyStructural("Add frame", d => index = d.AddFrame(_activeFrame));
         ActiveFrameIndex = index;
@@ -341,7 +340,7 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void DuplicateFrame()
     {
-        if (!CheckBudget(Document.Width, Document.Height, Document.Layers.Count, Document.Frames.Count + 1)) return;
+        if (!CheckExtraCels(Document.Layers.Count)) return;
         int index = 0;
         ApplyStructural("Duplicate frame", d => index = d.DuplicateFrame(_activeFrame));
         ActiveFrameIndex = index;
@@ -405,7 +404,7 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void AddLayer()
     {
-        if (!CheckBudget(Document.Width, Document.Height, Document.Layers.Count + 1, Document.Frames.Count)) return;
+        if (!CheckExtraCels(Document.Frames.Count)) return;
         int index = 0;
         ApplyStructural("Add layer", d => index = d.AddLayer(_activeLayer), thumbnails: false);
         ActiveLayerIndex = index;
@@ -414,7 +413,7 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void DuplicateLayer()
     {
-        if (!CheckBudget(Document.Width, Document.Height, Document.Layers.Count + 1, Document.Frames.Count)) return;
+        if (!CheckExtraCels(Document.Frames.Count)) return;
         int index = 0;
         ApplyStructural("Duplicate layer", d => index = d.DuplicateLayer(_activeLayer));
         ActiveLayerIndex = index;
@@ -479,7 +478,11 @@ public sealed partial class MainViewModel
     {
         FinishPendingEdits();
         if (_dialogs.AskResize(Document.Width, Document.Height) is not { } size) return;
-        if (!CheckBudget(size.Width, size.Height, Document.Layers.Count, Document.Frames.Count)) return;
+        if (!SpriteDocument.FitsBudgetCels(size.Width, size.Height, Document.DistinctCels().Count()))
+        {
+            StatusMessage = SpriteDocument.BudgetMessage(size.Width, size.Height, Document.Layers.Count, Document.Frames.Count);
+            return;
+        }
         Selection = null;
         ApplyStructural("Resize canvas", d => d.Resize(size.Width, size.Height, size.Anchor));
         Zoom = Zoom;   // re-clamp for the new size
@@ -530,9 +533,7 @@ public sealed partial class MainViewModel
         {
             // The lifted area was already cleared; dropping the floating pixels deletes them.
             _floating = null;
-            var cel = Document.GetCel(floating.FrameIndex, floating.LayerIndex);
-            var edit = new CelEdit("Delete", floating.FrameIndex, floating.LayerIndex, floating.CelBefore, cel);
-            if (!edit.IsEmpty) History.Push(edit);
+            PushCelEdit(CelEdit.FromRecorder("Delete", floating.FrameIndex, floating.LayerIndex, floating.Recorder));
             Selection = null;
             RefreshThumbnail(floating.FrameIndex);
             UpdateDisplayOverride();
@@ -542,9 +543,10 @@ public sealed partial class MainViewModel
 
         if (_selection is not { } rect) return;
         FinishPendingEdits();
-        var before = ActiveCel.Clone();
+        if (RefuseLocked("delete pixels on it")) return;
+        BeginStroke().Touch(rect);
         Sel.Clear(ActiveCel, rect);
-        Commit("Delete", before);
+        Commit("Delete");
         RaiseCanvasChanged(null);
     }
 
@@ -561,12 +563,13 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void Cut()
     {
+        if (_floating == null && RefuseLocked("cut from it")) return;
         Copy();
         if (_floating == null && _selection == null)
         {
-            var before = ActiveCel.Clone();
+            BeginStroke().Touch(ActiveCel.Bounds);
             ActiveCel.Clear();
-            Commit("Cut", before);
+            Commit("Cut");
             RaiseCanvasChanged(null);
             return;
         }
@@ -577,6 +580,7 @@ public sealed partial class MainViewModel
     private void Paste()
     {
         FinishPendingEdits();
+        if (RefuseLocked("paste onto it")) return;
         var pixels = ClipboardService.TryGetImage() ?? _clipboard?.Clone();
         if (pixels == null)
         {
@@ -584,13 +588,18 @@ public sealed partial class MainViewModel
             return;
         }
 
-        int x = _selection?.X ?? 0, y = _selection?.Y ?? 0;
-        _floating = new FloatingSelection(pixels, x, y, _activeFrame, _activeLayer, ActiveCel.Clone(), "Paste");
+        StartFloating(pixels, _selection?.X ?? 0, _selection?.Y ?? 0, "Paste");
+        StatusMessage = "Pasted. Drag to move; press Enter or pick another tool to place it.";
+    }
+
+    /// <summary>Floats <paramref name="pixels"/> over the active cel at (x, y) with the select tool, ready to drag and place.</summary>
+    private void StartFloating(PixelBuffer pixels, int x, int y, string name)
+    {
+        _floating = new FloatingSelection(pixels, x, y, _activeFrame, _activeLayer, new StrokeRecorder(ActiveCel), name);
         CurrentTool = ToolKind.Select;
         Selection = _floating.Bounds;
         UpdateDisplayOverride();
         RaiseCanvasChanged(null);
-        StatusMessage = "Pasted. Drag to move; press Enter or pick another tool to place it.";
     }
 
     [RelayCommand]

@@ -19,5 +19,9 @@ public sealed partial class FrameViewModel : ObservableObject
     [ObservableProperty]
     private int _durationMs;
 
+    /// <summary>Names of the tags that hold this frame, or empty.</summary>
+    [ObservableProperty]
+    private string _tagText = "";
+
     public int Number => Index + 1;
 }

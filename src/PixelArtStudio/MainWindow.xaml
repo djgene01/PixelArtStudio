@@ -5,11 +5,12 @@
         xmlns:controls="clr-namespace:PixelArtStudio.Controls"
         xmlns:vm="clr-namespace:PixelArtStudio.ViewModels"
         Title="{Binding Title}" Width="1440" Height="920" MinWidth="960" MinHeight="640"
-        WindowStartupLocation="CenterScreen" Closing="OnClosing"
+        WindowStartupLocation="CenterScreen" Closing="OnClosing" Icon="/Assets/app.ico"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
     <Window.Resources>
         <local:EnumEqualsConverter x:Key="EnumEq" />
         <local:BoolToVisibleConverter x:Key="BoolToVisible" />
+        <local:EnumToVisibleConverter x:Key="EnumToVisible" />
 
         <!--
             A colour square over a checkerboard, so transparency is visible. The data context is a SwatchViewModel:
@@ -68,6 +69,7 @@
                 <Separator />
                 <MenuItem Header="_Import Sprite Sheet..." Command="{Binding ImportSheetCommand}" />
                 <MenuItem Header="_Export..." Command="{Binding ExportCommand}" InputGestureText="Ctrl+E" />
+                <MenuItem Header="3D _Model (Sprite Stack)..." Command="{Binding ShowModelCommand}" InputGestureText="Ctrl+M" />
                 <Separator />
                 <MenuItem Header="E_xit" Click="OnExit" />
             </MenuItem>
@@ -99,11 +101,25 @@
                 <MenuItem Header="Move _Up" Command="{Binding MoveLayerUpCommand}" />
                 <MenuItem Header="Move Do_wn" Command="{Binding MoveLayerDownCommand}" />
                 <MenuItem Header="_Merge Down" Command="{Binding MergeDownCommand}" />
+                <Separator />
+                <MenuItem Header="_Outline..." Command="{Binding OutlineLayerCommand}" />
+                <MenuItem Header="Drop _Shadow..." Command="{Binding DropShadowLayerCommand}" />
+                <Separator />
+                <MenuItem Header="Link Cel Across _All Frames" Command="{Binding LinkCelAllFramesCommand}" />
+                <MenuItem Header="Link Cel to _Previous Frame" Command="{Binding LinkCelPreviousCommand}" />
+                <MenuItem Header="_Unlink Cel" Command="{Binding UnlinkCelCommand}" />
+                <Separator />
+                <MenuItem Header="Add _Reference Image..." Command="{Binding AddReferenceImageCommand}" />
             </MenuItem>
             <MenuItem Header="F_rame">
                 <MenuItem Header="_New Frame" Command="{Binding AddFrameCommand}" />
+                <MenuItem Header="New Lin_ked Frame" Command="{Binding AddLinkedFrameCommand}" />
                 <MenuItem Header="_Duplicate Frame" Command="{Binding DuplicateFrameCommand}" />
                 <MenuItem Header="De_lete Frame" Command="{Binding DeleteFrameCommand}" />
+                <Separator />
+                <MenuItem Header="_Tag Frames..." Command="{Binding TagFramesCommand}" />
+                <MenuItem Header="_Remove Tag" Command="{Binding RemoveTagCommand}" />
+                <MenuItem Header="T_ween Layer..." Command="{Binding TweenLayerCommand}" />
                 <Separator />
                 <MenuItem Header="_Previous Frame" Command="{Binding PreviousFrameCommand}" InputGestureText="," />
                 <MenuItem Header="Ne_xt Frame" Command="{Binding NextFrameCommand}" InputGestureText="." />
@@ -128,6 +144,11 @@
                 </MenuItem>
                 <MenuItem Header="_Onion Skin" IsCheckable="True" IsChecked="{Binding OnionSkin}" />
                 <MenuItem Header="_Colour Cycling" IsCheckable="True" IsChecked="{Binding CyclePreview}" InputGestureText="F6" />
+                <MenuItem Header="Show Cycle _Slots" IsCheckable="True" IsChecked="{Binding ShowCycleSlots}" InputGestureText="Shift+F6"
+                          ToolTip="Mark the pixels painted with cycle colours by slot and dim the rest" />
+                <Separator />
+                <MenuItem Header="Auto_save" IsCheckable="True" IsChecked="{Binding AutosaveEnabled}"
+                          ToolTip="Copy unsaved work every few minutes so it can be recovered after a crash" />
             </MenuItem>
         </Menu>
 
@@ -137,7 +158,9 @@
                 <Button Content="New" Command="{Binding NewCommand}" Style="{StaticResource SmallButton}" ToolTip="New sprite (Ctrl+N)" />
                 <Button Content="Open" Command="{Binding OpenCommand}" Style="{StaticResource SmallButton}" ToolTip="Open a sprite or image (Ctrl+O)" />
                 <Button Content="Save" Command="{Binding SaveCommand}" Style="{StaticResource SmallButton}" ToolTip="Save (Ctrl+S)" />
-                <Button Content="Export" Command="{Binding ExportCommand}" Style="{StaticResource SmallButton}" ToolTip="Export PNG, GIF, APNG, WebP, sprite sheet (Ctrl+E)" Margin="0,0,16,4" />
+                <Button Content="Export" Command="{Binding ExportCommand}" Style="{StaticResource SmallButton}" ToolTip="Export PNG, GIF, APNG, WebP, sprite sheet (Ctrl+E)" />
+                <Button Content="3D model" Command="{Binding ShowModelCommand}" Style="{StaticResource SmallButton}"
+                        ToolTip="Stack the frames or layers into a 3D model and export it for three.js (Ctrl+M)" Margin="0,0,16,4" />
                 <Button Content="Undo" Command="{Binding UndoCommand}" Style="{StaticResource SmallButton}" ToolTip="Undo (Ctrl+Z)" />
                 <Button Content="Redo" Command="{Binding RedoCommand}" Style="{StaticResource SmallButton}" ToolTip="Redo (Ctrl+Y)" Margin="0,0,16,4" />
                 <Button Content="−" Command="{Binding ZoomOutCommand}" Style="{StaticResource SmallButton}" ToolTip="Zoom out (Ctrl+wheel)" />
@@ -149,6 +172,8 @@
                 <ToggleButton Content="Onion skin" IsChecked="{Binding OnionSkin}" Style="{StaticResource SmallToggle}" ToolTip="Show the previous and next frames faintly" />
                 <ToggleButton Content="Colour cycling" IsChecked="{Binding CyclePreview}" Style="{StaticResource SmallToggle}"
                               ToolTip="Animate the palette colour cycles on the canvas (F6)" />
+                <ToggleButton Content="Cycle slots" IsChecked="{Binding ShowCycleSlots}" Style="{StaticResource SmallToggle}"
+                              ToolTip="Mark the pixels painted with cycle colours by slot and dim the rest (Shift+F6)" />
             </WrapPanel>
         </Border>
 
@@ -182,6 +207,8 @@
                     <Button Content="▶" Command="{Binding MoveFrameRightCommand}" Style="{StaticResource SmallButton}" ToolTip="Move frame right" Margin="0,0,16,4" />
                     <ToggleButton Content="Play" IsChecked="{Binding IsPlaying, Mode=OneWay}" Command="{Binding TogglePlayCommand}"
                                   Style="{StaticResource SmallToggle}" ToolTip="Play or pause the animation on the canvas (P or F5)" />
+                    <ComboBox ItemsSource="{Binding PlaybackTags}" SelectedItem="{Binding SelectedPlaybackTag}" MinWidth="110" Margin="0,0,4,4"
+                              ToolTip="Play all frames or loop one tag (Frame > Tag Frames)" AutomationProperties.Name="Playback range" />
                     <ToggleButton Content="Onion skin" IsChecked="{Binding OnionSkin}" Style="{StaticResource SmallToggle}" Margin="0,0,16,4" />
                     <TextBlock Text="Duration" VerticalAlignment="Center" Margin="0,0,6,4" />
                     <TextBox Text="{Binding ActiveFrameDuration}" Width="64" Style="{StaticResource CompactTextBox}" Margin="0,0,4,4"
@@ -193,7 +220,7 @@
                             ToolTip="Set every frame's duration from this frame rate" />
                 </WrapPanel>
                 <ListBox x:Name="FramesList" ItemsSource="{Binding Frames}" SelectedIndex="{Binding ActiveFrameIndex}"
-                         Height="112" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                         Height="128" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
                          Background="Transparent" BorderThickness="0">
                     <ListBox.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -211,6 +238,8 @@
                                 <TextBlock HorizontalAlignment="Center" Margin="0,2,0,0" FontSize="11">
                                     <Run Text="{Binding Number, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding DurationMs, Mode=OneWay}" /><Run Text="ms" />
                                 </TextBlock>
+                                <TextBlock Text="{Binding TagText}" HorizontalAlignment="Center" FontSize="10" MaxWidth="68"
+                                           TextTrimming="CharacterEllipsis" Foreground="{StaticResource ActiveFrameBorder}" ToolTip="{Binding TagText}" />
                             </StackPanel>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding IsActive}" Value="True">
@@ -224,7 +253,7 @@
         </Border>
 
         <!-- Tools -->
-        <Border DockPanel.Dock="Left" Width="132" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="0,0,1,0">
+        <Border DockPanel.Dock="Left" Width="156" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel Margin="8">
                     <TextBlock Text="Tools" Style="{StaticResource SectionHeader}" Margin="0,0,0,6" />
@@ -244,6 +273,16 @@
                                  IsChecked="{Binding CurrentTool, Converter={StaticResource EnumEq}, ConverterParameter=Ellipse}" />
                     <RadioButton Style="{StaticResource ToolButton}" Content="Select" ToolTip="Rectangle select (M). Drag inside to move; Del clears."
                                  IsChecked="{Binding CurrentTool, Converter={StaticResource EnumEq}, ConverterParameter=Select}" />
+                    <RadioButton Style="{StaticResource ToolButton}" Content="Dither" ToolTip="Dither brush (H): paints a 25, 50 or 75% pattern of the colour over what is there."
+                                 IsChecked="{Binding CurrentTool, Converter={StaticResource EnumEq}, ConverterParameter=Dither}" />
+                    <RadioButton Style="{StaticResource ToolButton}" Content="Gradient" ToolTip="Gradient (D): drag a direction. Uses only palette colours, so it works with colour cycles."
+                                 IsChecked="{Binding CurrentTool, Converter={StaticResource EnumEq}, ConverterParameter=Gradient}" />
+                    <RadioButton Style="{StaticResource ToolButton}" Content="Flow" ToolTip="Flow fill (W): drag guides from upstream to downstream, then Enter paints the selected cycle along them so it flows that way."
+                                 IsChecked="{Binding CurrentTool, Converter={StaticResource EnumEq}, ConverterParameter=Flow}" />
+                    <RadioButton Style="{StaticResource ToolButton}" Content="Wind" ToolTip="Wind bones: drag from each frond's base to its tip, then Enter bakes a looping sway of the active layer."
+                                 IsChecked="{Binding CurrentTool, Converter={StaticResource EnumEq}, ConverterParameter=Bone}" />
+                    <RadioButton Style="{StaticResource ToolButton}" Content="Text" ToolTip="Pixel text (T): click to place the text from the options below."
+                                 IsChecked="{Binding CurrentTool, Converter={StaticResource EnumEq}, ConverterParameter=Text}" />
 
                     <TextBlock Style="{StaticResource SectionHeader}">
                         <Run Text="Brush size: " /><Run Text="{Binding BrushSize, Mode=OneWay}" />
@@ -256,6 +295,88 @@
                     <CheckBox Content="Mirror Y" IsChecked="{Binding MirrorY}" ToolTip="Mirror strokes across the horizontal centre line" />
                     <CheckBox Content="Fill shapes" IsChecked="{Binding ShapeFilled}" ToolTip="Rectangle and ellipse draw filled" />
                     <CheckBox Content="Contiguous" IsChecked="{Binding FillContiguous}" ToolTip="Fill only the connected area; off replaces the colour everywhere" />
+
+                    <!-- Dither brush -->
+                    <StackPanel Visibility="{Binding CurrentTool, Converter={StaticResource EnumToVisible}, ConverterParameter=Dither}">
+                        <TextBlock Text="Dither coverage" Style="{StaticResource SectionHeader}" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.DitherPercents}" SelectedItem="{Binding DitherPercent}"
+                                  ItemStringFormat="{}{0}%" AutomationProperties.Name="Dither coverage" />
+                    </StackPanel>
+
+                    <!-- Gradient -->
+                    <StackPanel Visibility="{Binding CurrentTool, Converter={StaticResource EnumToVisible}, ConverterParameter=Gradient}">
+                        <TextBlock Text="Gradient" Style="{StaticResource SectionHeader}" />
+                        <TextBlock Text="Colours" Style="{StaticResource FieldLabel}" />
+                        <ComboBox SelectedIndex="{Binding GradientSourceIndex}" AutomationProperties.Name="Gradient colours">
+                            <ComboBoxItem Content="Primary to secondary" />
+                            <ComboBoxItem Content="Selected swatches" />
+                            <ComboBoxItem Content="Selected cycle" ToolTip="Paints the cycle's palette slots in order, ready to animate" />
+                        </ComboBox>
+                        <TextBlock Text="Shape" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.GradientShapes}" SelectedItem="{Binding SelectedGradientShape}"
+                                  ToolTip="Linear: along the drag. Radial: out from the start. Distance: in from the region's edge."
+                                  AutomationProperties.Name="Gradient shape" />
+                        <TextBlock Text="Dither" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.DitherKinds}" SelectedItem="{Binding SelectedGradientDither}"
+                                  AutomationProperties.Name="Gradient dither" />
+                        <TextBlock Text="Region" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.GradientRegions}" SelectedItem="{Binding SelectedGradientRegion}"
+                                  ToolTip="All pixels, the same-colour area under the start, or the non-transparent pixels. The selection also limits it."
+                                  AutomationProperties.Name="Gradient region" />
+                        <CheckBox Content="Repeat" IsChecked="{Binding GradientRepeat}" Margin="0,6,0,0"
+                                  ToolTip="Start again after the last colour. Radial + repeat over a cycle makes rings." />
+                    </StackPanel>
+
+                    <!-- Flow fill -->
+                    <StackPanel Visibility="{Binding CurrentTool, Converter={StaticResource EnumToVisible}, ConverterParameter=Flow}">
+                        <TextBlock Text="Flow fill" Style="{StaticResource SectionHeader}" />
+                        <TextBlock Text="Paints the selected cycle along the guides. Drag from upstream to downstream; Shift+drag carries the last guide on. Backspace removes it, Esc clears, Enter fills."
+                                   TextWrapping="Wrap" Style="{StaticResource FieldLabel}" />
+                        <TextBlock Text="Band length (px)" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <TextBox Text="{Binding FlowBandLength}" Style="{StaticResource CompactTextBox}"
+                                 ToolTip="Pixels of flow for one trip through all the cycle's colours" AutomationProperties.Name="Band length" />
+                        <TextBlock Text="Jitter (colours)" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <TextBox Text="{Binding FlowJitter}" Style="{StaticResource CompactTextBox}"
+                                 ToolTip="Noise that breaks up the bands; 0 gives clean bands" AutomationProperties.Name="Jitter" />
+                        <TextBlock Text="Dither" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.DitherKinds}" SelectedItem="{Binding SelectedGradientDither}"
+                                  AutomationProperties.Name="Flow dither" />
+                        <TextBlock Text="Region" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.GradientRegions}" SelectedItem="{Binding SelectedFlowRegion}"
+                                  ToolTip="All pixels, the same-colour area under the first guide's start, or the non-transparent pixels. The selection also limits it."
+                                  AutomationProperties.Name="Flow region" />
+                        <CheckBox Content="Show field" IsChecked="{Binding ShowFlowField}" Margin="0,6,0,0"
+                                  ToolTip="Draw the flow direction as arrows over the canvas" />
+                        <Button Content="Fill along guides" Command="{Binding ApplyFlowFillCommand}" Style="{StaticResource SmallButton}" Margin="0,6,0,0" />
+                    </StackPanel>
+
+                    <!-- Wind bones -->
+                    <StackPanel Visibility="{Binding CurrentTool, Converter={StaticResource EnumToVisible}, ConverterParameter=Bone}">
+                        <TextBlock Text="Wind sway" Style="{StaticResource SectionHeader}" />
+                        <TextBlock Text="Bends the active layer's fronds in a looping gust. Drag from each frond's base to its tip; Shift+drag carries the last bone on. Backspace removes it, Esc clears, Enter bakes frames from this one."
+                                   TextWrapping="Wrap" Style="{StaticResource FieldLabel}" />
+                        <Button Content="Bake sway..." Command="{Binding BakeWindSwayCommand}" Style="{StaticResource SmallButton}" Margin="0,6,0,0" />
+                        <Button Content="Clear bones" Command="{Binding ClearBonesCommand}" Style="{StaticResource SmallButton}" Margin="0,6,0,0" />
+                    </StackPanel>
+
+                    <!-- Text -->
+                    <StackPanel Visibility="{Binding CurrentTool, Converter={StaticResource EnumToVisible}, ConverterParameter=Text}">
+                        <TextBlock Text="Text" Style="{StaticResource SectionHeader}" />
+                        <TextBox Text="{Binding TextContent, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource CompactTextBox}"
+                                 ToolTip="Type \n for a new line" AutomationProperties.Name="Text" />
+                        <TextBlock Text="Font" Style="{StaticResource FieldLabel}" Margin="0,6,0,4" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.TextFonts}" SelectedItem="{Binding TextFont}" DisplayMemberPath="Name"
+                                  AutomationProperties.Name="Font" />
+                        <TextBlock Style="{StaticResource FieldLabel}" Margin="0,6,0,4">
+                            <Run Text="Scale: " /><Run Text="{Binding TextScale, Mode=OneWay}" /><Run Text="x" />
+                        </TextBlock>
+                        <Slider Minimum="1" Maximum="16" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding TextScale}"
+                                AutomationProperties.Name="Text scale" />
+                        <CheckBox Content="Outline (secondary)" IsChecked="{Binding TextOutline}" />
+                        <CheckBox Content="Shadow" IsChecked="{Binding TextShadow}" />
+                        <TextBox Text="{Binding TextShadowHex}" Style="{StaticResource CompactTextBox}" ToolTip="Shadow colour, #RRGGBB"
+                                 IsEnabled="{Binding TextShadow}" AutomationProperties.Name="Shadow colour" />
+                    </StackPanel>
                 </StackPanel>
             </ScrollViewer>
         </Border>
@@ -361,11 +482,15 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:CycleViewModel}">
-                                <StackPanel>
+                                <StackPanel Background="Transparent" MouseEnter="OnCycleRowMouseEnter" MouseLeave="OnCycleRowMouseLeave">
                                     <DockPanel>
                                         <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Enabled}" ToolTip="Enabled" MinWidth="0" VerticalAlignment="Center" />
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding RangeText}" VerticalAlignment="Center"
                                                    Foreground="{StaticResource DimText}" FontSize="11" />
+                                        <TextBlock DockPanel.Dock="Right" Text="⚠" Foreground="{StaticResource WarningText}" Margin="0,0,6,0"
+                                                   VerticalAlignment="Center" ToolTip="{Binding Warning}"
+                                                   Visibility="{Binding HasWarning, Converter={StaticResource BoolToVisible}}"
+                                                   AutomationProperties.Name="{Binding Warning}" />
                                         <TextBox Text="{Binding Name}" Background="Transparent" BorderThickness="0" MinHeight="0" Padding="2"
                                                  VerticalAlignment="Center" ToolTip="Click to rename" />
                                     </DockPanel>
@@ -376,6 +501,49 @@
                                         <TextBlock Text="ms" VerticalAlignment="Center" Margin="4,0,12,0" Foreground="{StaticResource DimText}" />
                                         <CheckBox Content="Reverse" IsChecked="{Binding Reverse}" MinWidth="0" VerticalAlignment="Center" />
                                     </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="28,0,0,2">
+                                        <CheckBox Content="Ping-pong" IsChecked="{Binding PingPong}" MinWidth="0" VerticalAlignment="Center"
+                                                  ToolTip="Go forwards, then back again, instead of wrapping round" Margin="0,0,12,0" />
+                                        <TextBlock Text="Offset" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource DimText}" />
+                                        <TextBox Text="{Binding Offset}" Width="44" Style="{StaticResource CompactTextBox}"
+                                                 ToolTip="Steps this cycle starts ahead, to run it out of phase with others" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="28,0,0,2">
+                                        <ComboBox SelectedIndex="{Binding InterpolationIndex}" MinWidth="72" Margin="0,0,12,0"
+                                                  AutomationProperties.Name="Cycle interpolation">
+                                            <ComboBoxItem Content="Step" ToolTip="Jump one slot per step (classic)" />
+                                            <ComboBoxItem Content="Blend" ToolTip="Fade between slots; shows colours that are not in the palette" />
+                                            <ComboBoxItem Content="Dither" ToolTip="Glide between slots with an ordered dither, palette colours only" />
+                                        </ComboBox>
+                                        <TextBlock Text="Sub-steps" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource DimText}" />
+                                        <TextBox Text="{Binding SubSteps}" Width="36" Style="{StaticResource CompactTextBox}"
+                                                 IsEnabled="{Binding IsSmooth}" ToolTip="In-between images per step for blend and dither, 1 to 16" />
+                                    </StackPanel>
+                                    <Expander Header="{Binding LayersText}" Margin="28,0,0,2" Foreground="{StaticResource DimText}"
+                                              ToolTip="Layers the cycle applies to; check none for every layer"
+                                              AutomationProperties.Name="Cycle layers">
+                                        <ItemsControl ItemsSource="{Binding LayerChoices}" Margin="16,0,0,0" IsTabStop="False">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <CheckBox Content="{Binding Name}" IsChecked="{Binding IsChecked}" MinWidth="0" />
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Expander>
+                                    <ItemsControl ItemsSource="{Binding RotatedSwatches}" Margin="28,0,0,2" IsTabStop="False"
+                                                  ToolTip="The slot colours as shown now (they rotate while cycling plays)">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Width="12" Height="12" Margin="0,0,1,1" Background="{Binding}"
+                                                        BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </StackPanel>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -389,7 +557,7 @@
                     </WrapPanel>
 
                     <TextBlock Text="Layers" Style="{StaticResource SectionHeader}" />
-                    <ListBox ItemsSource="{Binding Layers}" SelectedItem="{Binding SelectedLayer}" MaxHeight="220"
+                    <ListBox ItemsSource="{Binding Layers}" SelectedItem="{Binding SelectedLayer}" MaxHeight="320"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
@@ -399,14 +567,32 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type vm:LayerViewModel}">
-                                <DockPanel>
-                                    <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Visible}" ToolTip="Visible" MinWidth="0" VerticalAlignment="Center" />
-                                    <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource DimText}" FontSize="11">
-                                        <Run Text="{Binding OpacityPercent, Mode=OneWay}" /><Run Text="%" />
-                                    </TextBlock>
-                                    <TextBox Text="{Binding Name}" Background="Transparent" BorderThickness="0" MinHeight="0" Padding="2"
-                                             VerticalAlignment="Center" ToolTip="Click to rename" />
-                                </DockPanel>
+                                <StackPanel>
+                                    <DockPanel>
+                                        <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Visible}" ToolTip="Visible" MinWidth="0" VerticalAlignment="Center" />
+                                        <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource DimText}" FontSize="11">
+                                            <Run Text="{Binding OpacityPercent, Mode=OneWay}" /><Run Text="%" />
+                                        </TextBlock>
+                                        <TextBlock DockPanel.Dock="Right" Text="linked" FontSize="10" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                   Foreground="{StaticResource ActiveFrameBorder}"
+                                                   ToolTip="This frame's cel is shared with other frames; drawing on it changes all of them"
+                                                   Visibility="{Binding IsLinked, Converter={StaticResource BoolToVisible}}" />
+                                        <TextBox Text="{Binding Name}" Background="Transparent" BorderThickness="0" MinHeight="0" Padding="2"
+                                                 VerticalAlignment="Center" ToolTip="Click to rename" />
+                                    </DockPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="28,2,0,2">
+                                        <ToggleButton Content="Lock" IsChecked="{Binding Locked}" Style="{StaticResource SmallToggle}" Margin="0,0,4,0"
+                                                      ToolTip="Locked layers cannot be drawn on" />
+                                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.BlendModes}" SelectedItem="{Binding Blend}" Width="84"
+                                                  Margin="0,0,4,0" ToolTip="Blend mode: Add or Screen for glows, Multiply for shadows"
+                                                  AutomationProperties.Name="Blend mode" />
+                                        <ComboBox IsEditable="True" Width="76" ToolTip="Group: type a name to make one, clear it to leave the group"
+                                                  ItemsSource="{Binding DataContext.GroupNames, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                  Text="{Binding Group, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="Layer group" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Details}" Margin="28,0,0,2" FontSize="10" Foreground="{StaticResource DimText}"
+                                               Visibility="{Binding IsReference, Converter={StaticResource BoolToVisible}}" />
+                                </StackPanel>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
@@ -422,6 +608,23 @@
                         <Run Text="Opacity: " /><Run Text="{Binding ActiveLayerOpacity, Mode=OneWay}" /><Run Text="%" />
                     </TextBlock>
                     <Slider Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding ActiveLayerOpacity}" />
+
+                    <StackPanel Visibility="{Binding HasGroups, Converter={StaticResource BoolToVisible}}">
+                        <TextBlock Text="Groups" Style="{StaticResource SectionHeader}" />
+                        <ItemsControl ItemsSource="{Binding Groups}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:GroupViewModel}">
+                                    <DockPanel Margin="0,0,0,4">
+                                        <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Visible}" ToolTip="Show or hide every layer in the group"
+                                                  MinWidth="0" VerticalAlignment="Center" />
+                                        <TextBox DockPanel.Dock="Right" Text="{Binding OpacityPercent}" Width="44" Style="{StaticResource CompactTextBox}"
+                                                 ToolTip="Group opacity, 0 to 100%" AutomationProperties.Name="Group opacity" />
+                                        <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
 
                     <TextBlock Text="Preview" Style="{StaticResource SectionHeader}" />
                     <Border Width="160" Height="160" HorizontalAlignment="Left" Background="{StaticResource SwatchChecker}"

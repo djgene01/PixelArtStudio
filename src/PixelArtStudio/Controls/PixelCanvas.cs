@@ -35,6 +35,9 @@ public sealed class PixelCanvas : FrameworkElement
     private static readonly Pen TilePen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(150, 96, 165, 250)), 1));
     private static readonly Pen MarqueeLight = Freeze(new Pen(Brushes.White, 1));
     private static readonly Pen MarqueeDark = Freeze(new Pen(Brushes.Black, 1) { DashStyle = new DashStyle([4, 4], 0) });
+    private static readonly Pen FlowPen = Freeze(new Pen(new SolidColorBrush(Color.FromRgb(0, 229, 255)), 2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round });
+    private static readonly Pen BonePen = Freeze(new Pen(new SolidColorBrush(Color.FromRgb(255, 64, 208)), 2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round });
+    private static readonly Pen FieldPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(200, 255, 208, 64)), 1));
     private static readonly Pen HoverPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(160, 255, 255, 255)), 1));
     private const double OnionOpacity = 0.3;
 
@@ -257,12 +260,96 @@ public sealed class PixelCanvas : FrameworkElement
             dc.DrawRectangle(null, MarqueeDark, r);
         }
 
+        if (_editor.CurrentTool == ToolKind.Flow) DrawFlowGuides(dc, zoom, doc.Width, doc.Height);
+        if (_editor.CurrentTool == ToolKind.Bone) DrawBones(dc, zoom);
+
         if (_hover is { } h && !_panning && _editor.CurrentTool is not (ToolKind.Select or ToolKind.Eyedropper or ToolKind.Fill))
         {
             int size = _editor.BrushSize;
             int left = h.X - (size - 1) / 2, top = h.Y - (size - 1) / 2;
             dc.DrawRectangle(null, HoverPen, new Rect(left * zoom + 0.5, top * zoom + 0.5, Math.Max(0, size * zoom - 1), Math.Max(0, size * zoom - 1)));
         }
+    }
+
+    /// <summary>The flow tool's guides as cyan lines with an arrowhead at the downstream end, and the field's arrows when shown.</summary>
+    private void DrawFlowGuides(DrawingContext dc, double zoom, int width, int height)
+    {
+        var strokes = _editor!.FlowStrokes;
+        if (strokes.Count == 0) return;
+        Point At(double x, double y) => new((x + 0.5) * zoom, (y + 0.5) * zoom);
+
+        if (_editor.ShowFlowField && _editor.CurrentFlowField() is { } field)
+        {
+            var visible = VisiblePixels(width, height, zoom);
+            int spacing = Math.Max(6, (int)Math.Ceiling(12 / zoom));
+            var arrows = new StreamGeometry();
+            using (var ctx = arrows.Open())
+            {
+                for (int y = visible.Y / spacing * spacing + spacing / 2; y < visible.Bottom; y += spacing)
+                for (int x = visible.X / spacing * spacing + spacing / 2; x < visible.Right; x += spacing)
+                {
+                    var (vx, vy, _) = field.Direction(x, y);
+                    double length = spacing * 0.4;
+                    AddArrow(ctx, At(x - vx * length, y - vy * length), At(x + vx * length, y + vy * length), vx, vy, Math.Max(3, spacing * zoom * 0.2));
+                }
+            }
+            arrows.Freeze();
+            dc.DrawGeometry(null, FieldPen, arrows);
+        }
+
+        var guides = new StreamGeometry();
+        using (var ctx = guides.Open())
+        {
+            foreach (var stroke in strokes)
+            {
+                if (stroke.Count == 0) continue;
+                ctx.BeginFigure(At(stroke[0].X, stroke[0].Y), false, false);
+                for (int i = 1; i < stroke.Count; i++) ctx.LineTo(At(stroke[i].X, stroke[i].Y), true, true);
+                if (stroke.Count < 2) continue;
+                var (ax, ay) = stroke[Math.Max(0, stroke.Count - 4)];
+                var (bx, by) = stroke[^1];
+                double dx = bx - ax, dy = by - ay, length = Math.Sqrt(dx * dx + dy * dy);
+                if (length > 0) AddArrow(ctx, At(bx, by), At(bx, by), dx / length, dy / length, Math.Max(6, zoom * 1.5));
+            }
+        }
+        guides.Freeze();
+        dc.DrawGeometry(null, FlowPen, guides);
+    }
+
+    /// <summary>The bone tool's bones as magenta lines with a dot at each base.</summary>
+    private void DrawBones(DrawingContext dc, double zoom)
+    {
+        var strokes = _editor!.BoneStrokes;
+        if (strokes.Count == 0) return;
+        Point At(double x, double y) => new((x + 0.5) * zoom, (y + 0.5) * zoom);
+        var bones = new StreamGeometry();
+        using (var ctx = bones.Open())
+        {
+            foreach (var stroke in strokes)
+            {
+                if (stroke.Count == 0) continue;
+                ctx.BeginFigure(At(stroke[0].X, stroke[0].Y), false, false);
+                for (int i = 1; i < stroke.Count; i++) ctx.LineTo(At(stroke[i].X, stroke[i].Y), true, true);
+            }
+        }
+        bones.Freeze();
+        dc.DrawGeometry(null, BonePen, bones);
+        double r = Math.Max(3, zoom * 0.6);
+        foreach (var stroke in strokes)
+            if (stroke.Count > 0) dc.DrawEllipse(BonePen.Brush, null, At(stroke[0].X, stroke[0].Y), r, r);
+    }
+
+    /// <summary>A line from <paramref name="from"/> to <paramref name="to"/> with an arrowhead of <paramref name="head"/> px pointing along (vx, vy).</summary>
+    private static void AddArrow(StreamGeometryContext ctx, Point from, Point to, double vx, double vy, double head)
+    {
+        if (from != to)
+        {
+            ctx.BeginFigure(from, false, false);
+            ctx.LineTo(to, true, false);
+        }
+        ctx.BeginFigure(new Point(to.X + (-vx * 0.8 - vy * 0.6) * head, to.Y + (-vy * 0.8 + vx * 0.6) * head), false, false);
+        ctx.LineTo(to, true, false);
+        ctx.LineTo(new Point(to.X + (-vx * 0.8 + vy * 0.6) * head, to.Y + (-vy * 0.8 - vx * 0.6) * head), true, false);
     }
 
     /// <summary>The sprite pixels currently on screen (the whole sprite when not in a scroll viewer).</summary>

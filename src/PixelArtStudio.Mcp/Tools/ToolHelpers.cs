@@ -48,6 +48,13 @@ internal static class ToolHelpers
             throw new McpException(SpriteDocument.BudgetMessage(width, height, layers, frames));
     }
 
+    /// <summary>Refuses a change that adds <paramref name="extraCels"/> cels when that would exceed the budget (linked cels count once).</summary>
+    public static void CheckBudgetWith(SpriteDocument doc, int extraCels, int layers, int frames)
+    {
+        if (!doc.FitsBudgetWith(extraCels))
+            throw new McpException(SpriteDocument.BudgetMessage(doc.Width, doc.Height, layers, frames));
+    }
+
     public static void CheckAbsolute(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
@@ -61,6 +68,38 @@ internal static class ToolHelpers
     }
 
     public static string LayerLabel(IStudioEditor editor, int layer) => $"layer {layer} ({editor.Document.Layers[layer].Name})";
+
+    /// <summary>Refuses pixel edits on a locked layer, as the editor does.</summary>
+    public static void RefuseLocked(IStudioEditor editor, int layer)
+    {
+        if (editor.Document.Layers[layer].Locked)
+            throw new McpException($"{LayerLabel(editor, layer)} is locked. Unlock it with set_layer locked=false first.");
+    }
+
+    /// <summary>The cycle warnings as text to append to a tool result, or empty when there are none.</summary>
+    public static string CycleWarningText(SpriteDocument doc)
+    {
+        var warnings = doc.CycleWarnings();
+        return warnings.Count == 0 ? "" : "\nColour cycle warnings:\n" + string.Join("\n", warnings.Select(w => "- " + w.Message));
+    }
+
+    /// <summary>Parses an enum value by name (any case, underscores ignored), or fails listing the valid names.</summary>
+    public static T ParseEnum<T>(string? text, string argument, T fallback) where T : struct, Enum
+    {
+        if (string.IsNullOrWhiteSpace(text)) return fallback;
+        if (Enum.TryParse(text.Trim().Replace("_", ""), ignoreCase: true, out T value) && Enum.IsDefined(value)) return value;
+        throw new McpException($"{argument} '{text}' is not valid; use {string.Join(", ", Enum.GetNames<T>().Select(n => n.ToLowerInvariant()))}.");
+    }
+
+    /// <summary>An optional region from x, y, width and height (all or none), clipped to the canvas.</summary>
+    public static RectI? Region(SpriteDocument doc, int? x, int? y, int? width, int? height)
+    {
+        if (x == null && y == null && width == null && height == null) return null;
+        int rx = x ?? 0, ry = y ?? 0;
+        var rect = new RectI(rx, ry, width ?? doc.Width - rx, height ?? doc.Height - ry).Intersect(new RectI(0, 0, doc.Width, doc.Height));
+        if (rect.IsEmpty) throw new McpException("The region is empty or outside the canvas.");
+        return rect;
+    }
 
     public static byte[] EncodePng(PixelBuffer pixels)
     {

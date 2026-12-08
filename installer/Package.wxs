@@ -1,8 +1,24 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Pixel Studio" Manufacturer="Eugene Bosman" Version="$(Version)"
            UpgradeCode="6B1D3F52-8E47-4C1A-9B5E-2F7A0D4C9E31" Scope="perMachine" Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Pixel Studio is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!--
+      Always write every file. By default Windows Installer skips a file when the installed one has the same or a higher
+      version, and an upgrade then removes the old product, leaving that file missing (e.g. a build with an older .NET patch).
+    -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <!-- Icon in Apps and Features. -->
+    <Icon Id="AppIcon" SourceFile="$(sys.SOURCEFILEDIR)..\src\PixelArtStudio\Assets\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+
+    <!-- Setup wizard with the pixel art from art/installer-*.pxs: welcome, licence, install folder. -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)License.rtf" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(sys.SOURCEFILEDIR)dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(sys.SOURCEFILEDIR)banner.bmp" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Pixel Studio">

@@ -19,12 +19,17 @@ public static class ImageImporter
     /// <exception cref="InvalidDataException">The file is not a supported image, or too large for a canvas.</exception>
     public static SpriteDocument LoadDocument(string path)
     {
-        using var image = LoadImage(path);
-        if (image.Width > SpriteDocument.MaxSize || image.Height > SpriteDocument.MaxSize)
+        // Check the size and frame count from the header, before decoding every frame.
+        var info = Identify(path);
+        if (info.Width > SpriteDocument.MaxSize || info.Height > SpriteDocument.MaxSize)
             throw new InvalidDataException(
-                $"The image is {image.Width}x{image.Height}; the largest canvas is {SpriteDocument.MaxSize}x{SpriteDocument.MaxSize}. " +
+                $"The image is {info.Width}x{info.Height}; the largest canvas is {SpriteDocument.MaxSize}x{SpriteDocument.MaxSize}. " +
                 "If it is a sprite sheet, use Import Sprite Sheet instead.");
+        int frameCount = Math.Max(1, info.FrameMetadataCollection.Count);
+        if (!SpriteDocument.FitsBudget(info.Width, info.Height, 1, frameCount))
+            throw new InvalidDataException(SpriteDocument.BudgetMessage(info.Width, info.Height, 1, frameCount));
 
+        using var image = LoadImage(path);
         var format = image.Metadata.DecodedImageFormat;
         var frames = image.Frames
             .Select(f => (ImageConvert.FromFrame(f), ReadDelayMs(f.Metadata, format)))
@@ -52,6 +57,18 @@ public static class ImageImporter
         catch (Exception ex) when (ex is ImageFormatException or UnknownImageFormatException)
         {
             throw new InvalidDataException(ex.Message, ex);
+        }
+    }
+
+    private static ImageInfo Identify(string path)
+    {
+        try
+        {
+            return Image.Identify(path);
+        }
+        catch (Exception ex) when (ex is ImageFormatException or UnknownImageFormatException)
+        {
+            throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a supported image: {ex.Message}", ex);
         }
     }
 

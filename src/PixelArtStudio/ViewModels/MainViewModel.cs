@@ -20,7 +20,7 @@ namespace PixelArtStudio.ViewModels;
 /// Editor state: the document, history, active frame/layer, colours and tool settings. It is also the
 /// <see cref="IToolContext"/> tools draw through, and feeds the canvas via <see cref="ComposeInto"/>.
 /// </summary>
-public sealed partial class MainViewModel : ObservableObject, IToolContext
+public sealed partial class MainViewModel : ObservableObject, IToolContext, IAutosaveSource
 {
     public static readonly double[] ZoomLevels = [0.125, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 
@@ -34,6 +34,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     private const int ThumbnailSize = 256;
 
     private readonly DialogService _dialogs;
+    private readonly AutosaveService? _autosave;
     private readonly Dictionary<ToolKind, ITool> _tools;
     private readonly DispatcherTimer _playTimer = new();
     private readonly DispatcherTimer _previewTimer = new();
@@ -55,7 +56,8 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
 
     private ITool? _strokeTool;
     private PointerButton _strokeButton;
-    private PixelBuffer? _preview;
+    private StrokeRecorder? _recorder;
+    private int _recorderFrame, _recorderLayer;
     private FloatingSelection? _floating;
     private PixelBuffer? _displayOverride;
     private RectI? _selection;
@@ -74,6 +76,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
         {
             new PencilTool(), new EraserTool(), new FillTool(), new EyedropperTool(),
             new LineTool(), new RectangleTool(), new EllipseTool(), new SelectTool(),
+            new DitherTool(), new GradientTool(), new TextTool(), new FlowTool(), new BoneTool(),
         }.ToDictionary(t => t.Kind);
 
         History.Changed += (_, _) =>
@@ -88,6 +91,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
         _previewTimer.Tick += OnPreviewTick;
         _cycleTimer.Tick += OnCycleTick;
         foreach (string path in RecentFiles.Load()) RecentFilePaths.Add(path);
+        _autosave = new AutosaveService(this, AppSettings.Load());
 
         Document = SpriteDocument.Create(32, 32);
         LoadDocument(Document, null, "Untitled");
@@ -156,6 +160,10 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     [ObservableProperty]
     private bool _showGrid = true;
 
+    /// <summary>Fixed-indices view: cycle pixels marked by slot, everything else dimmed (Shift+F6).</summary>
+    [ObservableProperty]
+    private bool _showCycleSlots;
+
     /// <summary>Spacing of the tile grid in pixels; 0 hides it.</summary>
     [ObservableProperty]
     private int _tileGridSize;
@@ -184,6 +192,27 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     partial void OnOnionSkinChanged(bool value) => RaiseCanvasChanged(null);
     partial void OnShowGridChanged(bool value) => OverlayChanged?.Invoke();
     partial void OnTileGridSizeChanged(int value) => OverlayChanged?.Invoke();
+
+    partial void OnShowCycleSlotsChanged(bool value)
+    {
+        if (value && !Document.Cycles.Any(c => c.Enabled))
+            StatusMessage = "There are no enabled colour cycles to show.";
+        RaiseCanvasChanged(null);
+    }
+
+    /// <summary>The cycle whose pixels the slot view marks alone (the hovered cycle row), or -1 for every cycle.</summary>
+    public int SlotViewCycle
+    {
+        get => _slotViewCycle;
+        set
+        {
+            if (value == _slotViewCycle) return;
+            _slotViewCycle = value;
+            if (ShowCycleSlots) RaiseCanvasChanged(null);
+        }
+    }
+
+    private int _slotViewCycle = -1;
 
     partial void OnCyclePreviewChanged(bool value)
     {
@@ -303,6 +332,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
             FinishPendingEdits();
             _activeFrame = value;
             foreach (var frame in Frames) frame.IsActive = frame.Index == value;
+            RefreshLinkMarks();
             OnPropertyChanged(nameof(ActiveFrameIndex));
             OnPropertyChanged(nameof(ActiveFrameDuration));
             OnPropertyChanged(nameof(FrameText));
@@ -370,7 +400,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     // ---- IToolContext ----
 
     public PixelBuffer ActiveCel => Document.GetCel(_activeFrame, _activeLayer);
-    public PaintOptions PaintOptions => new(BrushSize, MirrorX, MirrorY, _selection);
+    public PaintOptions PaintOptions => new(BrushSize, MirrorX, MirrorY, _selection, _recorder);
     public FloatingSelection? Floating => _floating;
     public bool HasSelection => _selection != null;
 
@@ -394,43 +424,53 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
         else SecondaryColor = color;
     }
 
-    public uint SampleComposite(int x, int y)
-    {
-        uint result = 0;
-        var frame = Document.Frames[_activeFrame];
-        for (int l = 0; l < Document.Layers.Count; l++)
-        {
-            var layer = Document.Layers[l];
-            if (layer.Visible) result = Compositor.BlendOver(result, frame.Cels[l].Get(x, y), layer.Opacity);
-        }
-        return result;
-    }
-
-    public void SetPreview(PixelBuffer? preview, RectI? dirty = null)
-    {
-        _preview = preview;
-        UpdateDisplayOverride(rebuild: _floating != null);
-        RaiseCanvasChanged(_floating != null ? null : dirty);
-    }
+    public uint SampleComposite(int x, int y) => Compositor.Sample(Document, _activeFrame, x, y);
 
     public void Invalidate(RectI? region) => RaiseCanvasChanged(region);
 
-    public void Commit(string name, PixelBuffer before)
+    public StrokeRecorder BeginStroke()
     {
-        var edit = new CelEdit(name, _activeFrame, _activeLayer, before, ActiveCel);
+        CancelStroke();
+        _recorder = new StrokeRecorder(ActiveCel);
+        (_recorderFrame, _recorderLayer) = (_activeFrame, _activeLayer);
+        int shared = Document.LinkCount(_activeFrame, _activeLayer);
+        if (shared > 1) StatusMessage = $"This cel is shared by {shared} frames; the change shows in all of them.";
+        return _recorder;
+    }
+
+    public void Commit(string name)
+    {
+        if (_recorder is not { } recorder) return;
+        _recorder = null;
+        PushCelEdit(CelEdit.FromRecorder(name, _recorderFrame, _recorderLayer, recorder));
+    }
+
+    public void CancelStroke()
+    {
+        if (_recorder is not { } recorder) return;
+        _recorder = null;
+        var touched = recorder.TouchedBounds;
+        recorder.Restore();
+        if (touched != null) RaiseCanvasChanged(touched);
+    }
+
+    /// <summary>Pushes a non-empty cel edit and refreshes what shows that cel.</summary>
+    private void PushCelEdit(CelEdit edit)
+    {
         if (edit.IsEmpty) return;
         History.Push(edit);
-        RefreshThumbnail(_activeFrame);
+        RefreshCelThumbnails(edit.FrameIndex, edit.LayerIndex);
     }
 
     public void LiftSelection()
     {
-        if (_selection is not { } rect || _floating != null) return;
+        if (_selection is not { } rect || _floating != null || RefuseLocked("move pixels on it")) return;
         var cel = ActiveCel;
-        var before = cel.Clone();
+        var recorder = new StrokeRecorder(cel);
         var pixels = Sel.Extract(cel, rect);
+        recorder.Touch(rect);
         Sel.Clear(cel, rect);
-        _floating = new FloatingSelection(pixels, rect.X, rect.Y, _activeFrame, _activeLayer, before, "Move selection");
+        _floating = new FloatingSelection(pixels, rect.X, rect.Y, _activeFrame, _activeLayer, recorder, "Move selection");
         UpdateDisplayOverride(rebuild: true);
         RaiseCanvasChanged(rect);
     }
@@ -449,10 +489,10 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     {
         if (_floating is not { } floating) return;
         _floating = null;
-        var cel = Document.GetCel(floating.FrameIndex, floating.LayerIndex);
+        var cel = floating.Recorder.Cel;
+        floating.Recorder.Touch(floating.Bounds);
         Sel.Paste(cel, floating.Pixels, floating.X, floating.Y, skipTransparent: true);
-        var edit = new CelEdit(floating.Name, floating.FrameIndex, floating.LayerIndex, floating.CelBefore, cel);
-        if (!edit.IsEmpty) History.Push(edit);
+        PushCelEdit(CelEdit.FromRecorder(floating.Name, floating.FrameIndex, floating.LayerIndex, floating.Recorder));
 
         var bounds = floating.Bounds.Intersect(cel.Bounds);
         _selection = bounds.IsEmpty ? null : bounds;
@@ -475,6 +515,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
                 StatusMessage = "The active layer is hidden. Show it to move pixels on it.";
                 return true;
             }
+            if (RefuseLocked("move pixels on it")) return true;
             CurrentTool = ToolKind.Select;
             LiftSelection();
         }
@@ -494,6 +535,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
             StatusMessage = "The active layer is hidden. Show it to draw on it.";
             return false;
         }
+        if (tool.Edits && RefuseLocked("draw on it")) return false;
         _strokeTool = tool;
         _strokeButton = button;
         tool.OnDown(this, new ToolInput(x, y, button, modifiers));
@@ -523,8 +565,25 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     }
 
     /// <summary>Writes the composited active frame (with tool preview, floating selection and colour cycling) into <paramref name="target"/>.</summary>
-    public void ComposeInto(PixelBuffer target, RectI region) =>
-        Compositor.FlattenInto(target, Document, _activeFrame, region, _activeLayer, _displayOverride, _cycleMap);
+    /// <remarks>With <see cref="ShowCycleSlots"/>, cycle pixels are marked by slot instead and the rest dimmed.</remarks>
+    public void ComposeInto(PixelBuffer target, RectI region)
+    {
+        if (!ShowCycleSlots)
+        {
+            Compositor.FlattenInto(target, Document, _activeFrame, region, _activeLayer, _displayOverride, _cycleMap);
+            return;
+        }
+        Compositor.FlattenInto(target, Document, _activeFrame, region, _activeLayer, _displayOverride);
+        var lookup = ColorCycleMap.BuildSlotLookup(Document.Palette, Document.Cycles);
+        var row = new uint[region.Width];
+        for (int y = region.Y; y < region.Bottom; y++)
+        {
+            int start = y * target.Width + region.X;
+            Array.Copy(target.Pixels, start, row, 0, region.Width);
+            Compositor.ApplySlotOverlay(row, lookup, _slotViewCycle);
+            Array.Copy(row, 0, target.Pixels, start, region.Width);
+        }
+    }
 
     /// <summary>Previous and next frames for onion skinning, when enabled.</summary>
     public IEnumerable<BitmapSource> OnionSkinFrames()
@@ -537,7 +596,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     private BitmapSource OnionFrame(int index)
     {
         if (!_onionCache.TryGetValue(index, out var bitmap))
-            _onionCache[index] = bitmap = BitmapHelper.ToBitmapSource(Compositor.Flatten(Document, index));
+            _onionCache[index] = bitmap = BitmapHelper.ToBitmapSource(Compositor.Flatten(Document, index, includeReference: false));
         return bitmap;
     }
 
@@ -561,11 +620,11 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
         {
             _overlay = null;
             _overlayBounds = null;
-            _displayOverride = _preview;
+            _displayOverride = null;
             return null;
         }
 
-        var source = _preview ?? ActiveCel;
+        var source = ActiveCel;
         RectI? dirty;
         if (_overlay == null || _overlay.Width != source.Width || _overlay.Height != source.Height)
         {
@@ -592,11 +651,28 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
 
     private void RaiseCanvasChanged(RectI? region) => CanvasChanged?.Invoke(region);
 
+    /// <summary>Shows a status message and returns true when the active layer is locked.</summary>
+    private bool RefuseLocked(string action)
+    {
+        var layer = Document.Layers[_activeLayer];
+        if (!layer.Locked) return false;
+        StatusMessage = $"{layer.Name} is locked. Unlock it in the layer list to {action}.";
+        return true;
+    }
+
     /// <summary>Shows a status message and returns false when a document of this shape would be too large.</summary>
     private bool CheckBudget(int width, int height, int layers, int frames)
     {
         if (SpriteDocument.FitsBudget(width, height, layers, frames)) return true;
         StatusMessage = SpriteDocument.BudgetMessage(width, height, layers, frames);
+        return false;
+    }
+
+    /// <summary>Shows a status message and returns false when <paramref name="extraCels"/> more cels would make the document too large.</summary>
+    private bool CheckExtraCels(int extraCels)
+    {
+        if (Document.FitsBudgetWith(extraCels)) return true;
+        StatusMessage = SpriteDocument.BudgetMessage(Document.Width, Document.Height, Document.Layers.Count, Document.Frames.Count);
         return false;
     }
 
@@ -620,14 +696,14 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
                 SyncLists(thumbnails: true);
                 throw new InvalidOperationException(message);
             }
-            Document.NormalizeCycles();
+            Document.Normalize();
             History.Push(DocumentSnapshot.Capture(name, before, Document, mergeKey));
         }
         else
         {
             var before = DocumentMeta.Capture(Document);
             change(Document);
-            Document.NormalizeCycles();
+            Document.Normalize();
             History.Push(new MetaEdit(name, before, DocumentMeta.Capture(Document), mergeKey));
         }
 
@@ -677,6 +753,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
             while (Cycles.Count < Document.Cycles.Count) Cycles.Add(new CycleViewModel(this));
             for (int i = 0; i < Cycles.Count; i++) Cycles[i].Sync(i, Document.Cycles[i]);
 
+            SyncFeatureLists();
             _previewFrame = Math.Min(_previewFrame, Frames.Count - 1);
         }
         finally
@@ -695,8 +772,14 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     {
         _onionCache.Remove(frameIndex);
         if (frameIndex < Frames.Count)
-            Frames[frameIndex].Thumbnail = BitmapHelper.ToBitmapSource(Compositor.FlattenScaled(Document, frameIndex, ThumbnailSize));
+            Frames[frameIndex].Thumbnail = BitmapHelper.ToBitmapSource(Compositor.FlattenScaled(Document, frameIndex, ThumbnailSize, includeReference: false));
         if (frameIndex == _previewFrame) OnPropertyChanged(nameof(PreviewImage));
+    }
+
+    /// <summary>Refreshes every frame that shows the cel at (frame, layer), which is more than one when it is linked.</summary>
+    private void RefreshCelThumbnails(int frameIndex, int layerIndex)
+    {
+        foreach (int f in Document.FramesSharing(frameIndex, layerIndex).ToList()) RefreshThumbnail(f);
     }
 
     private void RefreshAllThumbnails()
@@ -707,14 +790,14 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     private void AfterHistoryStep(IUndoEntry? entry, string verb)
     {
         _strokeTool = null;
-        _preview = null;
+        _recorder = null;
         _displayOverride = null;
         if (entry is CelEdit edit && edit.FrameIndex < Document.Frames.Count && edit.LayerIndex < Document.Layers.Count)
         {
             _activeFrame = edit.FrameIndex;
             _activeLayer = edit.LayerIndex;
             SyncLists(thumbnails: false);
-            RefreshThumbnail(edit.FrameIndex);
+            RefreshCelThumbnails(edit.FrameIndex, edit.LayerIndex);
         }
         else
         {
@@ -728,10 +811,12 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     {
         StopPlayback();
         CyclePreview = false;
+        _flowStrokes.Clear();
+        _boneStrokes.Clear();
         _strokeTool?.End(this);
         _strokeTool = null;
         _floating = null;
-        _preview = null;
+        _recorder = null;
         _displayOverride = null;
         _overlay = null;
         _overlayBounds = null;
@@ -745,9 +830,12 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
         _activeFrame = 0;
         _activeLayer = doc.Layers.Count - 1;
         _previewFrame = 0;
+        _playbackTag = null;
         History.Clear();
+        _autosave?.Discard();
         Zoom = FitZoom();
         SyncLists(thumbnails: true);
+        AnnounceCycleWarnings();
     }
 
     /// <summary>The largest zoom level at which the whole canvas fits the workspace.</summary>
@@ -772,20 +860,46 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
             bool had = _cycleMap != null;
             _cycleMap = null;
             _cycleSteps = null;
+            UpdateCycleSwatches();
             return had;
         }
         var steps = ColorCycleMap.StepsAt(Document.Palette, Document.Cycles, _cycleClock.ElapsedMilliseconds);
         if (_cycleSteps != null && steps.AsSpan().SequenceEqual(_cycleSteps)) return false;
         _cycleSteps = steps;
         _cycleMap = ColorCycleMap.Build(Document.Palette, Document.Cycles, steps);
+        UpdateCycleSwatches();
         return true;
     }
 
-    /// <summary>Ticks as fast as the quickest enabled cycle needs, between 33 and 250 ms.</summary>
+    /// <summary>Shows each cycle row's slot colours as currently rotated (the stored colours when not playing).</summary>
+    private void UpdateCycleSwatches()
+    {
+        var colors = Document.Palette.Colors;
+        for (int i = 0; i < Cycles.Count && i < Document.Cycles.Count; i++)
+        {
+            var c = Document.Cycles[i];
+            if (c.First < 0 || c.Last >= colors.Count || c.Length < 1)
+            {
+                Cycles[i].SetSwatches([]);
+                continue;
+            }
+            var shown = new uint[c.Length];
+            for (int k = 0; k < shown.Length; k++)
+                shown[k] = _cycleMap?.Map(colors[c.First + k]) ?? colors[c.First + k];
+            Cycles[i].SetSwatches(shown);
+        }
+    }
+
+    /// <summary>
+    /// Ticks as fast as the quickest enabled cycle needs (a step, or a sub-step for blend and dither), between
+    /// 33 and 250 ms for step-only cycling and from 16 ms with sub-steps.
+    /// </summary>
     private void UpdateCycleTimer()
     {
-        int step = Document.Cycles.Where(c => c.Enabled).Select(c => c.StepMs).DefaultIfEmpty(250).Min();
-        _cycleTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(step, 33, 250));
+        var enabled = Document.Cycles.Where(c => c.Enabled).ToList();
+        int step = enabled.Select(c => c.StepMs / c.Quanta).DefaultIfEmpty(250).Min();
+        int min = enabled.Any(c => c.Quanta > 1) ? 16 : 33;
+        _cycleTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(step, min, 250));
     }
 
     private void OnCycleTick(object? sender, EventArgs e)
@@ -798,6 +912,8 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
     private void StartPlayback()
     {
         FinishPendingEdits();
+        var (first, last) = PlaybackRange();
+        if (_activeFrame < first || _activeFrame > last) ActiveFrameIndex = first;
         IsPlaying = true;
         _playTimer.Interval = TimeSpan.FromMilliseconds(Document.Frames[_activeFrame].DurationMs);
         _playTimer.Start();
@@ -814,7 +930,8 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext
 
     private void OnPlayTick(object? sender, EventArgs e)
     {
-        ActiveFrameIndex = (_activeFrame + 1) % Document.Frames.Count;
+        var (first, last) = PlaybackRange();
+        ActiveFrameIndex = _activeFrame < first || _activeFrame >= last ? first : _activeFrame + 1;
         _playTimer.Interval = TimeSpan.FromMilliseconds(Document.Frames[_activeFrame].DurationMs);
     }
 

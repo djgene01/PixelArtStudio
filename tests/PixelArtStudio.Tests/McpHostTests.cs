@@ -20,7 +20,13 @@ public class McpHostTests
         Assert.Contains("0-based", client.ServerInstructions);
 
         var names = (await client.ListToolsAsync()).Select(t => t.Name).ToHashSet();
-        foreach (string expected in new[] { "get_state", "draw", "paint_rows", "get_pixels", "view_frame", "view_animation", "add_frame", "export", "undo" })
+        foreach (string expected in new[]
+                 {
+                     "get_state", "draw", "paint_rows", "get_pixels", "view_frame", "view_animation", "add_frame", "export", "undo",
+                     "draw_text", "gradient_fill", "outline", "drop_shadow", "link_cels", "unlink_cel", "tween_layer", "set_tag",
+                     "remove_tag", "add_reference_image", "view_stack", "export_model", "add_color_cycle", "set_color_cycle", "flow_fill", "view_flow_field",
+                     "set_wind_rig", "bake_wind", "view_wind_pose", "remove_wind_rig",
+                 })
             Assert.Contains(expected, names);
 
         var ops = JsonSerializer.Deserialize<JsonElement>("""[{"type":"line","color":"#FF0000","x0":0,"y0":1,"x1":3,"y1":1,"brush_size":1}]""");

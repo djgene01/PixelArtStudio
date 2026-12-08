@@ -1,3 +1,4 @@
+using PixelArtStudio.Core.History;
 using PixelArtStudio.Core.Model;
 
 namespace PixelArtStudio.Mcp;
@@ -15,8 +16,12 @@ public interface IStudioEditor
     string? FilePath { get; }
     bool IsDirty { get; }
 
-    /// <summary>Runs <paramref name="draw"/> on one cel as a single undo step. Returns false if no pixel changed.</summary>
-    bool EditCel(string name, int frame, int layer, Action<PixelBuffer> draw);
+    /// <summary>
+    /// Runs <paramref name="draw"/> on one cel as a single undo step. Every write must first be announced to the
+    /// recorder (raster ops do this when it is in their <c>PaintOptions</c>). If <paramref name="draw"/> throws, the
+    /// cel is restored. Returns false if no pixel changed.
+    /// </summary>
+    bool EditCel(string name, int frame, int layer, Action<PixelBuffer, StrokeRecorder> draw);
 
     /// <summary>Applies a structural change as a single whole-document undo step.</summary>
     void EditDocument(string name, Action<SpriteDocument> change);

@@ -34,6 +34,13 @@ public sealed class Palette
         return palette;
     }
 
+    /// <summary>The colours of slots <paramref name="first"/> to <paramref name="last"/> (inclusive, in either order), clamped to the palette.</summary>
+    public List<uint> Range(int first, int last)
+    {
+        int a = Math.Max(0, Math.Min(first, last)), b = Math.Min(Colors.Count - 1, Math.Max(first, last));
+        return b < a ? [] : Colors.GetRange(a, b - a + 1);
+    }
+
     public Palette Clone()
     {
         var copy = new Palette();
@@ -47,7 +54,7 @@ public sealed class Palette
         return IsGpl(path) ? ParseGpl(text) : ParseHex(text);
     }
 
-    public void Save(string path) => File.WriteAllText(path, IsGpl(path) ? ToGpl(Path.GetFileNameWithoutExtension(path)) : ToHex());
+    public void Save(string path) => IO.SafeFile.WriteAllText(path, IsGpl(path) ? ToGpl(Path.GetFileNameWithoutExtension(path)) : ToHex());
 
     /// <summary>Parses one <c>RRGGBB</c> per line; blank lines and <c>;</c> comments are skipped.</summary>
     public static Palette ParseHex(string text)

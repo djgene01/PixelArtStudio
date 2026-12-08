@@ -1,0 +1,37 @@
+<Window x:Class="PixelArtStudio.Dialogs.TweenDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Tween Layer" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <StackPanel Margin="20" Width="300">
+        <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,0,0,12"
+                   Text="Moves the active layer from where it is in this frame by the offset, step by step up to the chosen frame. Those frames' cels of the layer are replaced." />
+        <TextBlock Text="To frame" Style="{StaticResource FieldLabel}" />
+        <TextBox x:Name="ToBox" />
+        <Grid Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="Move right (px)" Style="{StaticResource FieldLabel}" />
+                <TextBox x:Name="DxBox" Text="8" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="Move down (px)" Style="{StaticResource FieldLabel}" />
+                <TextBox x:Name="DyBox" Text="0" />
+            </StackPanel>
+        </Grid>
+        <TextBlock Text="Easing" Style="{StaticResource FieldLabel}" Margin="0,12,0,4" />
+        <ComboBox x:Name="EasingBox" SelectedIndex="0">
+            <ComboBoxItem Content="Linear (steady speed)" />
+            <ComboBoxItem Content="Ease in and out (slow at both ends)" />
+        </ComboBox>
+        <CheckBox x:Name="AddFramesBox" Content="Add missing frames (linked to the last frame)" IsChecked="True" Margin="0,12,0,0" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+            <Button Content="Tween" IsDefault="True" Click="OnOk" MinWidth="88" Style="{StaticResource PrimaryButton}" />
+            <Button Content="Cancel" IsCancel="True" MinWidth="88" Margin="8,0,0,0" />
+        </StackPanel>
+    </StackPanel>
+</Window>
