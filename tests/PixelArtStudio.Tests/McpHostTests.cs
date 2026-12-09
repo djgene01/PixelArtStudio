@@ -26,6 +26,7 @@ public class McpHostTests
                      "draw_text", "gradient_fill", "outline", "drop_shadow", "link_cels", "unlink_cel", "tween_layer", "set_tag",
                      "remove_tag", "add_reference_image", "view_stack", "export_model", "add_color_cycle", "set_color_cycle", "flow_fill", "view_flow_field",
                      "set_wind_rig", "bake_wind", "view_wind_pose", "remove_wind_rig",
+                     "set_stack_rig", "get_stack_rig", "remove_stack_rig", "set_stack_animation", "remove_stack_animation", "view_stack_pose",
                  })
             Assert.Contains(expected, names);
 

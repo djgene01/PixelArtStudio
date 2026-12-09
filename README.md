@@ -122,6 +122,32 @@ new GLTFLoader().load('house.glb', gltf => scene.add(gltf.scene));
 
 Serve the page and the model from a web server; browsers do not load files with `fetch` from `file://`.
 
+### Rigging (rigid parts, new in 1.5.0)
+
+A sprite-stacked model can also move. Each **layer** is one rigid part, and each part is driven by a **bone** with a pivot (its joint). Frames are still the slices, so a layer's pixels are the same in every slice of the part.
+
+- **Bones:** a name, an optional parent (omit it for a root bone), a pivot `[x, height in slices, canvas y]` (12.5 is the centre of pixel 12), and the layers it draws. Layers not listed go to the first root bone.
+- **Animations:** named lists of keys `{t, bone, r, d}`. `t` is the time in ms, `r` is a rotation `[x, y, z]` in degrees about the pivot (three.js XYZ order), and `d` is an offset `[x, up, z]` in voxels. Bones are interpolated between their own keys. A looping animation wraps after its last key, so give it identical first and last keys. `loop: false` holds the last pose.
+- **Preview:** the 3D model window has an **Animation** list (the rest pose or one of the animations), **Play/Pause** (Space), and **Show joints** to mark each pivot. Planes exports ignore the rig, and the window says so.
+- **Export:** a rigged solid-voxel `.glb` has a node per bone (a hierarchy) and glTF animations. Set `rigged` on `export_model` to force it or turn it off.
+- **Files:** a `.pxs` gets format version 5 only when it has a rig; sprites without one stay readable by older versions.
+
+```js
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const clock = new THREE.Clock();
+let mixer;
+new GLTFLoader().load('marshal.glb', gltf => {
+  scene.add(gltf.scene);
+  mixer = new THREE.AnimationMixer(gltf.scene);
+  mixer.clipAction(gltf.animations.find(c => c.name === 'walk')).play();
+  renderer.setAnimationLoop(() => { mixer.update(clock.getDelta()); renderer.render(scene, camera); });
+});
+```
+
+The example character is in [`art/characters`](art/characters): `build_marshal.py` rebuilds "Pip the flag marshal" in a running Pixel Studio, and `marshal.glb` has four clips (`idle`, `walk`, `wave`, `cheer`). See its README for the bones and pivots.
+
 ## Claude (MCP)
 
 While it runs, the app hosts an [MCP](https://modelcontextprotocol.io) server at `http://127.0.0.1:47821/mcp`, so Claude can create sprites and animations in the open window. Claude's edits appear live, and each tool call is one step on the normal undo stack (Ctrl+Z works on them). The status bar shows `MCP: 127.0.0.1:47821`, or `MCP: off` if the server could not start (for example, when a second instance finds the port in use).
@@ -163,6 +189,9 @@ Then ask, for example, "Create a 16x16 4-frame bouncing ball and export it as a 
 | `resize_canvas`, `flip`, `rotate`, `set_palette`, `replace_color` | Whole-sprite changes; `replace_color` is a palette swap across every frame and layer |
 | `add_color_cycle`, `set_color_cycle`, `remove_color_cycle` | Colour cycling over a range of palette slots, with ping-pong and offset |
 | `view_stack`, `export_model` | Preview the sprite stacked into a 3D model from several angles, and export it as `.glb` (voxels or planes, optionally with a viewer page) |
+| `set_stack_rig`, `get_stack_rig`, `remove_stack_rig` | Set, read or remove the rig: bones with pivots and parents, and the layers each one draws |
+| `set_stack_animation`, `remove_stack_animation` | Add or replace a named animation (keys `{t, bone, r, d}`, looping or holding), or remove one |
+| `view_stack_pose` | PNG of the rig posed at up to 12 times (one animation, or the rest pose), with the joints marked |
 | `set_active`, `undo`, `redo` | Show a frame or layer to the user; step the history |
 
 **Skill for AI assistants:** [`docs/skill/SKILL.md`](docs/skill/SKILL.md) teaches an AI how to use these tools well: ask for a reference first, work one step at a time and look at every step with `view_frame`, hue-shifted palettes, dither only where colour bands meet, and when to use colour cycling or the wind rig instead of drawing extra frames. In Claude Code, copy the folder to `~/.claude/skills/pixel-studio/` (on Windows, `%USERPROFILE%\.claude\skills\pixel-studio\`). The ideas come from [Codixel](https://github.com/mankidev/codixel) (MIT).
@@ -222,8 +251,8 @@ Download `PixelStudio-<version>-x64.msi` from the [Releases](https://github.com/
 To build it yourself (needs the [WiX Toolset](https://wixtoolset.org) CLI with its UI extension, and a Six Labors licence file, see below):
 ```
 wix extension add -g WixToolset.UI.wixext
-dotnet publish src/PixelArtStudio -c Release -r win-x64 --self-contained -p:Version=1.4.1 -p:SixLaborsLicenseFile=<path to sixlabors.lic> -o artifacts/publish
-wix build installer/Package.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=1.4.1 -d PublishDir=<full path to artifacts/publish> -o artifacts/PixelStudio-1.4.1-x64.msi
+dotnet publish src/PixelArtStudio -c Release -r win-x64 --self-contained -p:Version=1.5.0 -p:SixLaborsLicenseFile=<path to sixlabors.lic> -o artifacts/publish
+wix build installer/Package.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=1.5.0 -d PublishDir=<full path to artifacts/publish> -o artifacts/PixelStudio-1.5.0-x64.msi
 ```
 
 The app icon, the splash screen and the installer images were drawn in Pixel Studio. Their sources are in `art/` (`icon-16.pxs`, `icon-32.pxs`, `installer-dialog.pxs`, `installer-banner.pxs`) and `src/PixelArtStudio/Assets/splash.pxs`; open them in the app to see their layers and colour cycles.

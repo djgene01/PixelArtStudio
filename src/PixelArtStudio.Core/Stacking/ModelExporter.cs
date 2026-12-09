@@ -28,6 +28,12 @@ public sealed class ModelExportOptions
 
     /// <summary>Also write <c>{name}.viewer.html</c>, a web page that shows the model with three.js.</summary>
     public bool WriteViewer { get; set; }
+
+    /// <summary>
+    /// Export the sprite's stack rig (<see cref="SpriteDocument.StackRig"/>) as a skeleton with its animations. Null means
+    /// "rigged when the sprite has a rig". A rigged export is solid voxels only.
+    /// </summary>
+    public bool? Rigged { get; set; }
 }
 
 /// <param name="Triangles">Triangles in the exported mesh.</param>
@@ -48,19 +54,32 @@ public static class ModelExporter
             throw new InvalidOperationException(
                 $"Voxel size must be {ModelExportOptions.MinVoxelSize} to {ModelExportOptions.MaxVoxelSize}.");
 
-        var model = VoxelModel.Build(doc, options.Stack);
+        // Automatic: rigged only for solid voxels, so planes with a rig export unrigged. An explicit true with planes throws below.
+        bool rigged = options.Rigged ?? (doc.StackRig != null && options.Style == ModelStyle.Voxels);
+        if (rigged && doc.StackRig == null)
+            throw new InvalidOperationException("The sprite has no stack rig to export. Add one, or export without the rig.");
+        if (rigged && options.Style != ModelStyle.Voxels)
+            throw new ArgumentException("A rigged model is exported as solid voxels. Choose the solid voxel shape, or export without the rig.");
+
         string name = Path.GetFileNameWithoutExtension(path);
         float size = (float)options.VoxelSize;
+        VoxelModel model;
         byte[] glb;
         int triangles;
-        if (options.Style == ModelStyle.Voxels)
+        if (rigged)
         {
+            (glb, model, triangles) = ExportRigged(doc, options, name, size);
+        }
+        else if (options.Style == ModelStyle.Voxels)
+        {
+            model = VoxelModel.Build(doc, options.Stack);
             var quads = VoxelMesher.Mesh(model);
             glb = GlbWriter.Voxels(quads, size, options.Unlit, name);
             triangles = quads.Count * 2;
         }
         else
         {
+            model = VoxelModel.Build(doc, options.Stack);
             glb = GlbWriter.Planes(model, size, options.Unlit, name);
             triangles = model.Height * GlbWriter.PlanesPerVoxel * 2;
         }
@@ -74,6 +93,24 @@ public static class ModelExporter
             files.Add(viewer);
         }
         return new ModelExportResult(files, model, triangles);
+    }
+
+    /// <summary>
+    /// The rigged export: one part per bone, meshed and written with its skeleton and animations. The returned model is the
+    /// rest pose of the parts (<see cref="RiggedModel.Pose"/>), for previews.
+    /// </summary>
+    private static (byte[] Glb, VoxelModel Model, int Triangles) ExportRigged(SpriteDocument doc, ModelExportOptions options, string name, float size)
+    {
+        var rig = doc.StackRig!;
+        var parts = RiggedModel.Build(doc, rig, options.Stack);
+        var meshes = parts
+            .Select(p => new GlbWriter.RigMesh(p.Bone, p.Model.SolidCount == 0 ? new List<MeshQuad>() : VoxelMesher.Mesh(p.Model)))
+            .ToList();
+        var first = parts[0].Model;
+        var rest = StackPose.World(rig, StackPose.Sample(rig, null, 0), first.Thickness);
+        var model = RiggedModel.Pose(parts, first.Width, first.Depth, first.Height, rest).Model;
+        byte[] glb = GlbWriter.Rigged(meshes, rig, first.Width, first.Depth, first.Thickness, size, options.Unlit, name);
+        return (glb, model, meshes.Sum(m => m.Quads.Count) * 2);
     }
 
     public static string ViewerPath(string modelPath) => Path.ChangeExtension(modelPath, ".viewer.html");
@@ -95,6 +132,7 @@ public static class ModelExporter
           html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1d24; color: #cfd3dc; font: 13px system-ui, sans-serif; }
           canvas { display: block; }
           #info { position: fixed; left: 12px; bottom: 10px; pointer-events: none; }
+          #clip { position: fixed; right: 12px; top: 10px; font: inherit; }
         </style>
         <script type="importmap">
         {
@@ -107,6 +145,7 @@ public static class ModelExporter
         </head>
         <body>
         <div id="info">Loading three.js (needs an internet connection)...</div>
+        <select id="clip" hidden aria-label="Animation"></select>
         <script type="module">
         import * as THREE from 'three';
         import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -134,6 +173,28 @@ public static class ModelExporter
         const gltf = await new GLTFLoader().parseAsync(bytes.buffer, '');
         scene.add(gltf.scene);
 
+        // Rigged models carry animations; a model without them plays nothing. The root node says which loop (extras).
+        const mixer = new THREE.AnimationMixer(gltf.scene);
+        const clock = new THREE.Clock();
+        const clips = gltf.animations;
+        const loops = gltf.parser.json.nodes?.[0]?.extras?.stackRig?.loop ?? {};
+        const clip = document.getElementById('clip');
+        let action = null;
+        const play = (index) => {
+          const animation = clips[index];
+          if (action) action.stop();
+          action = mixer.clipAction(animation);
+          action.setLoop(loops[animation.name] === false ? THREE.LoopOnce : THREE.LoopRepeat);
+          action.clampWhenFinished = true;
+          action.play();
+        };
+        if (clips.length) {
+          clips.forEach((animation, i) => clip.add(new Option(animation.name || 'Clip ' + (i + 1), i)));
+          clip.hidden = false;
+          clip.onchange = () => play(Number(clip.value));
+          play(0);
+        }
+
         const box = new THREE.Box3().setFromObject(gltf.scene);
         const centre = box.getCenter(new THREE.Vector3());
         const radius = box.getSize(new THREE.Vector3()).length() / 2;
@@ -150,7 +211,7 @@ public static class ModelExporter
           camera.updateProjectionMatrix();
           renderer.setSize(window.innerWidth, window.innerHeight);
         });
-        renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+        renderer.setAnimationLoop(() => { mixer.update(clock.getDelta()); controls.update(); renderer.render(scene, camera); });
         info.textContent = 'Drag to turn, scroll to zoom, right-drag to move.';
         </script>
         </body>

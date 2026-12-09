@@ -21,7 +21,8 @@ public sealed class StackTools(IStudioSession session)
 
     [McpServerTool(Name = "view_stack", ReadOnly = true)]
     [Description("Returns a PNG preview of the sprite stacked into a 3D model (sprite stacking), seen from several angles side by side. " +
-                 "Use it to check a model while you draw its slices, before export_model.")]
+                 "Use it to check a model while you draw its slices, before export_model. For a sprite with a stack rig, " +
+                 "view_stack_pose shows the rig posed (rest pose or an animation).")]
     public async Task<IEnumerable<ContentBlock>> ViewStack(
         [Description(SourceHelp)] string source = "frames",
         [Description("frames: first (bottom) frame. Default 0.")] int? first_frame = null,
@@ -67,7 +68,9 @@ public sealed class StackTools(IStudioSession session)
     [McpServerTool(Name = "export_model")]
     [Description("Exports the sprite as a 3D model made by sprite stacking: a binary glTF (.glb) that three.js loads with GLTFLoader. " +
                  "+Y is up, the origin is at the centre of the base, and the canvas bottom faces +Z. Pixels at least half opaque are solid; " +
-                 "reference layers are left out and colour cycles are not applied. Existing files are overwritten.")]
+                 "reference layers are left out and colour cycles are not applied. Existing files are overwritten. " +
+                 "A sprite with a stack rig (set_stack_rig) exports as a rigged model: each bone is a node, the animations are " +
+                 "glTF animations, and the reply lists the bones and animations. Planes are never rigged.")]
     public async Task<string> ExportModel(
         [Description("Absolute output path ending in .glb.")] string path,
         [Description(SourceHelp)] string source = "frames",
@@ -81,7 +84,9 @@ public sealed class StackTools(IStudioSession session)
         [Description("Size of one pixel in three.js units. Default 0.1.")] double voxel_size = ModelExportOptions.DefaultVoxelSize,
         [Description("Show the exact pixel colours and ignore scene lights. Default false.")] bool unlit = false,
         [Description("Also write <name>.viewer.html, a page that shows the model with three.js (loads three.js from the internet). Default false.")]
-        bool write_viewer = false)
+        bool write_viewer = false,
+        [Description("Export the stack rig as a skeleton with its animations (solid voxels only). Default: automatic, rigged when the sprite has " +
+                     "a rig and style is voxels. true with planes is an error.")] bool? rigged = null)
     {
         CheckAbsolute(path);
         if (!string.Equals(Path.GetExtension(path), ModelExporter.Extension, StringComparison.OrdinalIgnoreCase))
@@ -91,12 +96,19 @@ public sealed class StackTools(IStudioSession session)
         var modelStyle = ParseEnum(style, "style", ModelStyle.Voxels);
 
         var (doc, stack) = await Snapshot(source, first_frame, last_frame, tag, frame, slice_thickness);
-        var options = new ModelExportOptions { Stack = stack, Style = modelStyle, VoxelSize = voxel_size, Unlit = unlit, WriteViewer = write_viewer };
+        var options = new ModelExportOptions
+        {
+            Stack = stack, Style = modelStyle, VoxelSize = voxel_size, Unlit = unlit, WriteViewer = write_viewer, Rigged = rigged,
+        };
         var result = await Task.Run(() => Run(() =>
         {
             try
             {
                 return ModelExporter.Export(doc, path, options);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new McpException(ex.Message, ex);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -104,15 +116,26 @@ public sealed class StackTools(IStudioSession session)
             }
         }));
         var model = result.Model;
+        bool isRigged = rigged ?? (doc.StackRig != null && modelStyle == ModelStyle.Voxels);
+        string rigText = "";
+        if (isRigged && doc.StackRig is { } rig)
+        {
+            string bones = string.Join(", ", rig.Bones.Select(b => b.Name));
+            string animations = rig.Animations.Count == 0
+                ? "none"
+                : string.Join(", ", rig.Animations.Select(a => $"{a.Name} ({a.DurationMs} ms)"));
+            rigText = $"Rigged: bones {bones}; animations {animations}.\n";
+        }
         return "Exported:\n" + string.Join("\n", result.Files) +
                $"\n{modelStyle.ToString().ToLowerInvariant()} model {Describe(model)}, {result.Triangles} triangles, " +
                FormattableString.Invariant(
                    $"{model.Width * voxel_size:0.###} x {model.Height * voxel_size:0.###} x {model.Depth * voxel_size:0.###} units (X x Y x Z).\n") +
+               rigText +
                $"three.js: new GLTFLoader().load('{Path.GetFileName(path)}', gltf => scene.add(gltf.scene));";
     }
 
     /// <summary>A copy of the document and the checked stack options, taken on the editor's thread.</summary>
-    private Task<(SpriteDocument, StackOptions)> Snapshot(string source, int? firstFrame, int? lastFrame, string? tag, int? frame, int thickness)
+    internal Task<(SpriteDocument, StackOptions)> Snapshot(string source, int? firstFrame, int? lastFrame, string? tag, int? frame, int thickness)
     {
         var from = ParseEnum(source, "source", SliceSource.Frames);
         if (thickness is < 1 or > StackOptions.MaxThickness)

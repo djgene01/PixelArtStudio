@@ -18,10 +18,11 @@ public static class ProjectFile
 
     /// <summary>
     /// Version 2 adds colour cycles and sides over 1024 px; version 3 adds linked cels, tags, layer groups, layer lock,
-    /// blend modes, reference layers and ping-pong or offset cycles; version 4 adds blend and dither cycles and wind rigs. Each file is written with the lowest version that
+    /// blend modes, reference layers and ping-pong or offset cycles; version 4 adds blend and dither cycles and wind rigs;
+    /// version 5 adds the stack rig (bones, pivots and animations). Each file is written with the lowest version that
     /// holds it, because older builds refuse newer versions.
     /// </summary>
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
 
     private const int LegacyMaxSize = 1024;
     private const string ManifestName = "manifest.json";
@@ -112,6 +113,23 @@ public static class ProjectFile
                 SourceFrame = r.SourceFrame,
                 IntegerOffsets = r.IntegerOffsets ? true : null,
             }).ToList(),
+            StackRig = doc.StackRig is { } stack ? new StackRigEntry
+            {
+                Bones = stack.Bones.Select(b => new StackBoneEntry { Name = b.Name, Parent = b.Parent, Pivot = [b.X, b.Y, b.Z], Layers = [.. b.Layers] }).ToList(),
+                Animations = stack.Animations.Select(a => new StackAnimationEntry
+                {
+                    Name = a.Name,
+                    Loop = a.Loop,
+                    Keys = a.Keys.Select(k => new StackKeyEntry
+                    {
+                        T = k.TimeMs,
+                        Bone = k.Bone,
+                        R = new[] { k.Rx, k.Ry, k.Rz },
+                        // An all-zero offset is left out to keep the file small.
+                        D = k.Dx == 0 && k.Dy == 0 && k.Dz == 0 ? null : new[] { k.Dx, k.Dy, k.Dz },
+                    }).ToList(),
+                }).ToList(),
+            } : null,
         };
         using (var entry = zip.CreateEntry(ManifestName).Open())
             JsonSerializer.Serialize(entry, manifest, JsonOptions);
@@ -130,6 +148,7 @@ public static class ProjectFile
     /// <summary>The lowest format version that holds <paramref name="doc"/>.</summary>
     private static int MinimumVersion(SpriteDocument doc, bool hasLinks)
     {
+        if (doc.StackRig != null) return 5;
         if (doc.WindRigs.Count > 0 || doc.Cycles.Any(c => c.Interpolation != CycleInterpolation.Step || c.Layers != null)) return 4;
         if (NeedsVersion3(doc, hasLinks)) return 3;
         return doc.Cycles.Count > 0 || doc.Width > LegacyMaxSize || doc.Height > LegacyMaxSize ? 2 : 1;
@@ -243,6 +262,7 @@ public static class ProjectFile
                     IntegerOffsets = r.IntegerOffsets ?? false,
                 });
             }
+            if (manifest.StackRig is { } stack) doc.StackRig = ReadStackRig(stack);
             doc.Normalize();
             return doc;
         }
@@ -303,6 +323,75 @@ public static class ProjectFile
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public List<RigEntry>? WindRigs { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public StackRigEntry? StackRig { get; set; }
+    }
+
+    /// <summary>Builds the stack rig from its entries, applying the Max limits; <see cref="SpriteDocument.Normalize"/> repairs the rest.</summary>
+    private static StackRig ReadStackRig(StackRigEntry entry) => new()
+    {
+        Bones = (entry.Bones ?? []).Take(StackRig.MaxBones).Select(b =>
+        {
+            var (x, y, z) = Triple(b.Pivot);
+            return new StackBone { Name = b.Name ?? "", Parent = b.Parent, X = x, Y = y, Z = z, Layers = (b.Layers ?? []).ToList() };
+        }).ToList(),
+        Animations = (entry.Animations ?? []).Take(StackRig.MaxAnimations).Select(a => new StackAnimation
+        {
+            Name = a.Name ?? "",
+            Loop = a.Loop,
+            Keys = (a.Keys ?? []).Take(StackRig.MaxKeys).Select(k =>
+            {
+                var (rx, ry, rz) = Triple(k.R);
+                var (dx, dy, dz) = Triple(k.D);
+                return new StackKey(k.T, k.Bone ?? "", rx, ry, rz, dx, dy, dz);
+            }).ToList(),
+        }).ToList(),
+    };
+
+    /// <summary>Three numbers from a stored array; a missing or short array reads as zeros.</summary>
+    private static (double, double, double) Triple(double[]? values) =>
+        values is { Length: 3 } ? (values[0], values[1], values[2]) : (0, 0, 0);
+
+    private sealed class StackRigEntry
+    {
+        public List<StackBoneEntry>? Bones { get; set; }
+        public List<StackAnimationEntry>? Animations { get; set; }
+    }
+
+    private sealed class StackBoneEntry
+    {
+        public string? Name { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Parent { get; set; }
+
+        /// <summary>[x, y, z] in the stack rig's units.</summary>
+        public double[]? Pivot { get; set; }
+
+        public List<int>? Layers { get; set; }
+    }
+
+    private sealed class StackAnimationEntry
+    {
+        public string? Name { get; set; }
+        public bool Loop { get; set; } = true;
+        public List<StackKeyEntry>? Keys { get; set; }
+    }
+
+    private sealed class StackKeyEntry
+    {
+        /// <summary>Time in milliseconds.</summary>
+        public int T { get; set; }
+
+        public string? Bone { get; set; }
+
+        /// <summary>Rotation [x, y, z] in degrees.</summary>
+        public double[]? R { get; set; }
+
+        /// <summary>Offset [x, y, z]; left out when all zero.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double[]? D { get; set; }
     }
 
     private sealed class RigEntry
