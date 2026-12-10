@@ -69,9 +69,47 @@ public sealed partial class MainViewModel : IStudioEditor
         StatusMessage = $"Claude: {name}";
     }
 
+    int IStudioEditor.ActiveDocumentId => ActiveSession.Id;
+
+    IReadOnlyList<OpenDocument> IStudioEditor.OpenDocuments => Sessions
+        .Select(s => new OpenDocument(s.Id, s.Name, s.FilePath, s.Document.Width, s.Document.Height,
+            s.Document.Frames.Count, s.Document.Layers.Count, s.IsDirty, ReferenceEquals(s, ActiveSession)))
+        .ToList();
+
+    int IStudioEditor.MaxOpenDocuments => MaxOpenDocuments;
+
+    bool IStudioEditor.CanOpenDocument => CanOpenDocument;
+
+    int IStudioEditor.OpenInNewTab(SpriteDocument doc, string? path, string name)
+    {
+        var session = OpenInNewSession(doc, path, name);
+        if (path != null && string.Equals(Path.GetExtension(path), ProjectFile.Extension, StringComparison.OrdinalIgnoreCase))
+            AddRecent(path);
+        StatusMessage = $"Claude: opened {name}";
+        return session.Id;
+    }
+
+    void IStudioEditor.SwitchDocument(int id)
+    {
+        var session = Sessions.FirstOrDefault(s => s.Id == id)
+            ?? throw new InvalidOperationException($"No open sprite has id {id}.");
+        ActivateSession(session);
+        StatusMessage = $"Claude: switched to {session.Name}";
+    }
+
+    SpriteDocument? IStudioEditor.DocumentById(int id) => Sessions.FirstOrDefault(s => s.Id == id)?.Document;
+
+    void IStudioEditor.CloseDocument(int id)
+    {
+        var session = Sessions.FirstOrDefault(s => s.Id == id)
+            ?? throw new InvalidOperationException($"No open sprite has id {id}.");
+        RemoveSession(session);
+        StatusMessage = $"Claude: closed {session.Name}";
+    }
+
     void IStudioEditor.ReplaceDocument(SpriteDocument doc, string? path, string name)
     {
-        LoadDocument(doc, path, name);
+        ReplaceActiveDocument(doc, path, name);
         if (path != null && string.Equals(Path.GetExtension(path), ProjectFile.Extension, StringComparison.OrdinalIgnoreCase))
             AddRecent(path);
         StatusMessage = $"Claude: opened {name}";

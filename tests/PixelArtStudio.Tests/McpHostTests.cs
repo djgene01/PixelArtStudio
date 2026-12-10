@@ -22,7 +22,8 @@ public class McpHostTests
         var names = (await client.ListToolsAsync()).Select(t => t.Name).ToHashSet();
         foreach (string expected in new[]
                  {
-                     "get_state", "draw", "paint_rows", "get_pixels", "view_frame", "view_animation", "add_frame", "export", "undo",
+                     "get_state", "draw", "paint_rows", "get_pixels", "view_frame", "view_animation", "add_frame", "copy_frames", "export", "undo",
+                     "list_documents", "switch_document", "close_document", "copy_from_document",
                      "draw_text", "gradient_fill", "outline", "drop_shadow", "link_cels", "unlink_cel", "tween_layer", "set_tag",
                      "remove_tag", "add_reference_image", "view_stack", "export_model", "add_color_cycle", "set_color_cycle", "flow_fill", "view_flow_field",
                      "set_wind_rig", "bake_wind", "view_wind_pose", "remove_wind_rig",

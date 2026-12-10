@@ -434,7 +434,7 @@ public sealed partial class MainViewModel
 
     // ---- Flow fill ----
 
-    private readonly List<List<(int X, int Y)>> _flowStrokes = [];
+    private List<List<(int X, int Y)>> _flowStrokes = [];
 
     /// <summary>The flow tool's guides, upstream point first, in canvas pixels.</summary>
     public IReadOnlyList<IReadOnlyList<(int X, int Y)>> FlowStrokes => _flowStrokes;
@@ -579,7 +579,7 @@ public sealed partial class MainViewModel
 
     // ---- Wind sway ----
 
-    private readonly List<List<(int X, int Y)>> _boneStrokes = [];
+    private List<List<(int X, int Y)>> _boneStrokes = [];
 
     /// <summary>The bone tool's bones, base point first, in canvas pixels.</summary>
     public IReadOnlyList<IReadOnlyList<(int X, int Y)>> BoneStrokes => _boneStrokes;

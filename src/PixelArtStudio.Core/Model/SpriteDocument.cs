@@ -384,6 +384,56 @@ public sealed class SpriteDocument
         return at;
     }
 
+    /// <summary>The most frames a sprite may hold.</summary>
+    public const int MaxFrames = 256;
+
+    /// <summary>
+    /// Copies frames <paramref name="first"/> to <paramref name="last"/> (inclusive) <paramref name="times"/> times, as deep
+    /// copies (no links). With <paramref name="insert"/> the copies become new frames from <paramref name="to"/> on, shifting
+    /// tags as <see cref="DuplicateFrame"/> does; otherwise they overwrite the frames from <paramref name="to"/> on, and frames
+    /// are added at the end when they run out. <paramref name="layers"/> (null: all) limits the copied cels; the other cels of
+    /// a copy are blank. Without <paramref name="durations"/> the copies take the duration of the frame before <paramref name="to"/>.
+    /// Returns the first and last index the copies occupy.
+    /// </summary>
+    public (int First, int Last) CopyFrames(int first, int last, int to, int times, IReadOnlyList<int>? layers, bool durations, bool insert)
+    {
+        int fallbackMs = Frames[Math.Clamp(to - 1, 0, Frames.Count - 1)].DurationMs;
+        var copies = new List<Frame>();
+        for (int t = 0; t < times; t++)
+        for (int i = first; i <= last; i++)
+            copies.Add(CopyFrame(Frames[i], layers, durations, fallbackMs));
+
+        for (int k = 0; k < copies.Count; k++)
+        {
+            int index = to + k;
+            if (insert)
+            {
+                InsertFrame(index, copies[k]);
+            }
+            else if (index >= Frames.Count)
+            {
+                Frames.Add(copies[k]);
+            }
+            else
+            {
+                var target = Frames[index];
+                for (int l = 0; l < Layers.Count; l++)
+                    if (layers == null || layers.Contains(l)) target.Cels[l] = copies[k].Cels[l];
+                if (durations) target.DurationMs = copies[k].DurationMs;
+            }
+        }
+        return (to, to + copies.Count - 1);
+    }
+
+    private Frame CopyFrame(Frame source, IReadOnlyList<int>? layers, bool durations, int fallbackMs)
+    {
+        var copy = source.Clone();
+        for (int l = 0; l < copy.Cels.Count; l++)
+            if (layers != null && !layers.Contains(l)) copy.Cels[l] = NewCel();
+        if (!durations) copy.DurationMs = fallbackMs;
+        return copy;
+    }
+
     /// <summary>Deletes a frame. Refused (returns false) for the last remaining frame.</summary>
     public bool DeleteFrame(int index)
     {

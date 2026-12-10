@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using PixelArtStudio.Core.IO;
 using PixelArtStudio.Core.Model;
 
@@ -115,6 +116,96 @@ internal static class ToolHelpers
         result.Clear(background);
         Core.Drawing.Compositor.BlendOnto(result, pixels);
         return result;
+    }
+
+    /// <summary>Longest side, in pixels, of a preview sent to the client.</summary>
+    public const int MaxPreviewSide = 1024;
+
+    /// <summary>Largest PNG sent to the client. Bridges and chat clients have size limits; bigger previews are shrunk.</summary>
+    public const int MaxPreviewBytes = 700 * 1024;
+
+    /// <summary>
+    /// The backdrop for a preview: a grey checkerboard by default (so transparent pixels stay visible in any client),
+    /// the picture as it is for "transparent", or a solid colour. The text is checked here, before the work starts.
+    /// </summary>
+    public static Func<PixelBuffer, PixelBuffer> Backdrop(string? background)
+    {
+        if (background == null) return Checkerboard;
+        if (background.Trim().Equals("transparent", StringComparison.OrdinalIgnoreCase)) return pixels => pixels;
+        uint colour = Color(background, "background");
+        return pixels => OnBackground(pixels, colour);
+    }
+
+    /// <summary>The picture over a light grey checkerboard (4 px squares), so transparency shows as a pattern.</summary>
+    public static PixelBuffer Checkerboard(PixelBuffer pixels)
+    {
+        var result = new PixelBuffer(pixels.Width, pixels.Height);
+        for (int y = 0; y < pixels.Height; y++)
+        for (int x = 0; x < pixels.Width; x++)
+            result.Set(x, y, ((x >> 2) + (y >> 2)) % 2 == 0 ? 0xFFC8C8C8u : 0xFFF2F2F2u);
+        Core.Drawing.Compositor.BlendOnto(result, pixels);
+        return result;
+    }
+
+    /// <summary>Keeps every <paramref name="factor"/>-th pixel in each direction (nearest-neighbour shrink).</summary>
+    public static PixelBuffer ShrinkNearest(PixelBuffer source, int factor)
+    {
+        int w = (source.Width + factor - 1) / factor, h = (source.Height + factor - 1) / factor;
+        var result = new PixelBuffer(w, h);
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            result.Set(x, y, source.Get(x * factor, y * factor));
+        return result;
+    }
+
+    /// <summary>Refuses a save_to that is not an absolute .png path.</summary>
+    public static void CheckSavePath(string? path)
+    {
+        if (path == null) return;
+        CheckAbsolute(path);
+        if (!string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase))
+            throw new McpException($"save_to must be an absolute .png path (got '{path}').");
+    }
+
+    /// <summary>
+    /// The two content blocks of a preview tool: a text block that describes the picture and what was sent, and the PNG.
+    /// The PNG is shrunk by a whole factor (nearest-neighbour) when its longest side is over <see cref="MaxPreviewSide"/>
+    /// or its PNG is over <see cref="MaxPreviewBytes"/>. With <paramref name="savePath"/> the preview as made (not shrunk)
+    /// is also written to that file, creating its folder.
+    /// </summary>
+    public static ContentBlock[] PreviewBlocks(PixelBuffer preview, string description, string? savePath)
+    {
+        CheckSavePath(savePath);
+        byte[] fullPng = EncodePng(preview);
+        if (savePath != null)
+        {
+            var bytes = fullPng;
+            SafeFile.Write(savePath, stream => stream.Write(bytes));
+        }
+
+        int factor = Math.Max(1, (Math.Max(preview.Width, preview.Height) + MaxPreviewSide - 1) / MaxPreviewSide);
+        var sent = preview;
+        byte[] png = fullPng;
+        if (factor > 1 || fullPng.Length > MaxPreviewBytes)
+        {
+            while (true)
+            {
+                sent = factor == 1 ? preview : ShrinkNearest(preview, factor);
+                png = factor == 1 ? fullPng : EncodePng(sent);
+                if (png.Length <= MaxPreviewBytes || (sent.Width == 1 && sent.Height == 1)) break;
+                factor++;
+            }
+        }
+
+        string note = factor == 1
+            ? "sent at full size"
+            : $"sent shrunk to 1/{factor} ({sent.Width}x{sent.Height}) to stay within {MaxPreviewSide} px and {MaxPreviewBytes / 1024} KB";
+        string saved = savePath == null ? "" : $"; full preview saved to {savePath}";
+        return
+        [
+            new TextContentBlock { Text = $"{description.TrimEnd('.')}; {preview.Width}x{preview.Height} px, {note}{saved}." },
+            ImageContentBlock.FromBytes(png, "image/png"),
+        ];
     }
 
     public static string Json(object value) => JsonSerializer.Serialize(value, JsonOptions);

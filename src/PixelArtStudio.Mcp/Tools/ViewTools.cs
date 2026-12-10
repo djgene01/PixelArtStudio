@@ -20,13 +20,13 @@ public sealed class ViewTools(IStudioSession session)
 
     [McpServerTool(Name = "view_frame", ReadOnly = true)]
     [Description("Returns a PNG of one frame (all visible layers, or one layer) scaled up with nearest-neighbour so you can check your work. " +
-                 "For big sprites pass a region (x, y, width, height) to see detail; a view over 2048 px is shrunk to fit. " +
+                 "For big sprites pass a region (x, y, width, height) to see detail; a preview over 1024 px or 700 KB is shrunk to fit. " +
                  "overlay slots shows which pixels belong to colour cycles (the pixels stay put, only their colours rotate) and counts them per slot.")]
     public async Task<IEnumerable<ContentBlock>> ViewFrame(
         [Description("Frame index. Default: the active frame.")] int? frame = null,
         [Description("Layer index to view one layer alone. Default: all visible layers.")] int? layer = null,
         [Description("Integer upscale 1-16. Default: about 512 px on the long side.")] int? scale = null,
-        [Description("Colour drawn behind transparent pixels, e.g. #FFFFFF. Default: keep transparency.")] string? background = null,
+        [Description("Colour drawn behind transparent pixels, e.g. #FFFFFF; transparent keeps the alpha channel. Default: a grey checkerboard.")] string? background = null,
         [Description("Show colour cycling as it looks this many milliseconds into playback. Default: the stored colours.")] int? cycle_time_ms = null,
         [Description("Region left column. Default 0.")] int? x = null,
         [Description("Region top row. Default 0.")] int? y = null,
@@ -34,9 +34,11 @@ public sealed class ViewTools(IStudioSession session)
         [Description("Region height. Default: to the bottom edge.")] int? height = null,
         [Description("none (default), slots (cycle pixels marked purple, the rest dimmed) or slot_hues (one hue per slot).")] string overlay = "none",
         [Description("With an overlay, mark only this cycle (index). Default: every cycle.")] int? cycle = null,
-        [Description("Append a row of each cycle's slot colours as rotated at cycle_time_ms (0 when not given).")] bool swatch_strip = false)
+        [Description("Append a row of each cycle's slot colours as rotated at cycle_time_ms (0 when not given).")] bool swatch_strip = false,
+        [Description("Also write the full preview PNG to this absolute .png path (its folder is created). Use it if the image does not show.")] string? save_to = null)
     {
-        uint? back = background == null ? null : Color(background, "background");
+        var backdrop = Backdrop(background);
+        CheckSavePath(save_to);
         if (scale is < 1 or > MaxScale) throw new McpException($"scale must be 1 to {MaxScale} (got {scale}).");
         if (cycle_time_ms is < 0) throw new McpException($"cycle_time_ms must be 0 or more (got {cycle_time_ms}).");
         bool hasRegion = x != null || y != null || width != null || height != null;
@@ -108,21 +110,17 @@ public sealed class ViewTools(IStudioSession session)
 
         int longSide = Math.Max(pixels.Width, pixels.Height);
         int factor = shrink > 1 ? 1 : ChooseScale(scale, longSide, TargetFrameSize);
-        byte[] png = await Task.Run(() =>
+        var image = await Task.Run(() =>
         {
-            var image = Compositor.Scale(back is { } b ? OnBackground(pixels, b) : pixels, factor);
-            return EncodePng(strip is { Count: > 0 } ? AppendStrip(image, strip) : image);
+            var scaled = Compositor.Scale(backdrop(pixels), factor);
+            return strip is { Count: > 0 } ? AppendStrip(scaled, strip) : scaled;
         });
         string where = hasRegion ? $" region ({region.X}, {region.Y}) {region.Width}x{region.Height} px" : $" {region.Width}x{region.Height} px";
         string shown = shrink > 1
             ? $"shrunk to 1/{shrink} ({pixels.Width}x{pixels.Height}) to fit {MaxImageSize} px; pass x, y, width and height to see detail"
             : $"shown at {factor}x";
         if (strip is { Count: > 0 }) shown += $"; swatch strip below (one row per cycle, at {cycle_time_ms ?? 0} ms)";
-        return
-        [
-            new TextContentBlock { Text = $"{label}:{where} {shown}." },
-            ImageContentBlock.FromBytes(png, "image/png"),
-        ];
+        return PreviewBlocks(image, $"{label}:{where} {shown}", save_to);
     }
 
     [McpServerTool(Name = "view_animation", ReadOnly = true)]
@@ -130,10 +128,12 @@ public sealed class ViewTools(IStudioSession session)
     public async Task<IEnumerable<ContentBlock>> ViewAnimation(
         [Description("Frames per row. Default: up to 8.")] int? columns = null,
         [Description("Integer upscale 1-16. Default: about 1024 px on the long side (never over 2048).")] int? scale = null,
-        [Description("Colour drawn behind transparent pixels, e.g. #FFFFFF. Default: keep transparency.")] string? background = null)
+        [Description("Colour drawn behind transparent pixels, e.g. #FFFFFF; transparent keeps the alpha channel. Default: a grey checkerboard.")] string? background = null,
+        [Description("Also write the full preview PNG to this absolute .png path (its folder is created).")] string? save_to = null)
     {
         if (columns is < 1) throw new McpException($"columns must be at least 1 (got {columns}).");
-        uint? back = background == null ? null : Color(background, "background");
+        var backdrop = Backdrop(background);
+        CheckSavePath(save_to);
         var (frames, durations) = await session.RunAsync(e =>
         {
             var doc = e.Document;
@@ -150,21 +150,16 @@ public sealed class ViewTools(IStudioSession session)
                                    "Use fewer columns, or view_frame for single frames.");
         int factor = ChooseScale(scale, longSide, TargetSheetSize);
 
-        byte[] png = await Task.Run(() =>
+        var sheet = await Task.Run(() =>
         {
-            var tiles = frames.Select(p => Compositor.Scale(back is { } b ? OnBackground(p, b) : p, factor)).ToList();
-            return EncodePng(SpriteSheet.Build(tiles, cols, out _));
+            var tiles = frames.Select(p => Compositor.Scale(backdrop(p), factor)).ToList();
+            return SpriteSheet.Build(tiles, cols, out _);
         });
         string timing = string.Join(", ", durations.Select((d, i) => $"{i}: {d} ms"));
-        return
-        [
-            new TextContentBlock
-            {
-                Text = $"{frames.Count} frame(s) of {frames[0].Width}x{frames[0].Height} px, {cols} per row, shown at {factor}x. " +
-                       $"Durations: {timing}. Total {durations.Sum()} ms.",
-            },
-            ImageContentBlock.FromBytes(png, "image/png"),
-        ];
+        return PreviewBlocks(sheet,
+            $"{frames.Count} frame(s) of {frames[0].Width}x{frames[0].Height} px, {cols} per row, shown at {factor}x. " +
+            $"Durations: {timing}. Total {durations.Sum()} ms.",
+            save_to);
     }
 
     public const int SwatchSize = 16;

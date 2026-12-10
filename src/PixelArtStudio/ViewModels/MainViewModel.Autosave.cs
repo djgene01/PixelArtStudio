@@ -5,43 +5,44 @@ using PixelArtStudio.Services;
 
 namespace PixelArtStudio.ViewModels;
 
-/// <summary>Autosave and crash recovery.</summary>
+/// <summary>Autosave and crash recovery. Each open sprite has its own autosave, written by its own session.</summary>
 public sealed partial class MainViewModel
 {
-    /// <summary>Save a recovery copy of unsaved work every few minutes (View menu).</summary>
+    /// <summary>Save a recovery copy of unsaved work every few minutes (View menu). Applies to every open sprite.</summary>
     public bool AutosaveEnabled
     {
-        get => _autosave?.Enabled ?? false;
+        get => _settings.AutosaveEnabled;
         set
         {
-            if (_autosave == null) return;
-            _autosave.Enabled = value;
+            foreach (var session in Sessions) session.Autosave.Enabled = value;
             OnPropertyChanged();
             StatusMessage = value
-                ? $"Autosave is on: unsaved work is copied every {_autosave.Settings.AutosaveMinutes} minutes for recovery after a crash."
+                ? $"Autosave is on: unsaved work is copied every {_settings.AutosaveMinutes} minutes for recovery after a crash."
                 : "Autosave is off.";
         }
     }
 
-    long IAutosaveSource.HistoryVersion => History.Version;
-
-    bool IAutosaveSource.IsBusyEditing => IsBusy || _strokeTool != null || _floating != null || _recorder != null;
-
-    void IAutosaveSource.ReportAutosave(string message) => StatusMessage = message;
-
-    /// <summary>Deletes this session's recovery copy; called on a clean exit.</summary>
-    public void DiscardAutosave() => _autosave?.Discard();
+    /// <summary>
+    /// Deletes every open sprite's recovery copy on a clean exit. Uses Close, not Discard: a save still being written
+    /// in the background would otherwise recreate its file after the delete.
+    /// </summary>
+    public void DiscardAutosave()
+    {
+        foreach (var session in Sessions) session.Autosave.Close();
+    }
 
     /// <summary>
-    /// Offers to recover autosaves left by sessions that did not close normally. Recovers at most one (the editor
-    /// holds one document); declined ones are deleted, the rest are offered at the next start. Returns true when a
-    /// document was recovered.
+    /// Offers to recover autosaves left by sessions that did not close normally. Each one that is recovered opens in a
+    /// tab (the first replaces the blank start-up tab); declined ones are deleted. Stops offering when the tab limit is
+    /// reached, so the rest are offered at the next start. Returns true when at least one sprite was recovered.
     /// </summary>
     public bool OfferRecovery()
     {
+        bool recovered = false;
         foreach (var item in AutosaveService.FindRecoverable())
         {
             string when = item.Info.SavedUtc.ToLocalTime().ToString("g");
+            if (!CanOpenDocument) break;
             if (_dialogs.Ask($"Recover unsaved work on {item.Info.Name} from {when}?", "PixelArtStudio", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
             {
                 AutosaveService.Delete(item);
@@ -50,11 +51,11 @@ public sealed partial class MainViewModel
             try
             {
                 var doc = ProjectFile.Load(item.ProjectPath);
-                LoadDocument(doc, item.Info.OriginalPath, item.Info.Name);
-                History.MarkUnsaved();
+                var session = OpenInNewSession(doc, item.Info.OriginalPath, item.Info.Name);
+                session.History.MarkUnsaved();
                 StatusMessage = $"Recovered {item.Info.Name} from {when}. Save it to keep it.";
                 AutosaveService.Delete(item);
-                return true;
+                recovered = true;
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -62,6 +63,6 @@ public sealed partial class MainViewModel
                 AutosaveService.Delete(item);
             }
         }
-        return false;
+        return recovered;
     }
 }

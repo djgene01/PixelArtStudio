@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using PixelArtStudio.Core.Drawing;
 using PixelArtStudio.Core.IO;
 using PixelArtStudio.Core.Model;
+using PixelArtStudio.Mcp;
 using PixelArtStudio.Services;
 
 namespace PixelArtStudio.ViewModels;
@@ -15,7 +16,7 @@ public sealed partial class MainViewModel
     {
         FinishPendingEdits();
         if (!IsDirty) return true;
-        return _dialogs.Ask($"Save changes to {_documentName}?", "PixelArtStudio", MessageBoxButton.YesNoCancel) switch
+        return _dialogs.Ask($"Save changes to {DocumentName}?", "PixelArtStudio", MessageBoxButton.YesNoCancel) switch
         {
             MessageBoxResult.Yes => SaveDocument(),
             MessageBoxResult.No => true,
@@ -26,34 +27,54 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void New()
     {
-        if (!ConfirmDiscardChanges()) return;
+        if (!CanOpenDocument)
+        {
+            StatusMessage = TabLimitMessage;
+            return;
+        }
         if (_dialogs.AskNewDocument(Document.Width, Document.Height) is not { } size) return;
         if (!CheckBudget(size.Width, size.Height, 1, 1)) return;
-        LoadDocument(SpriteDocument.Create(size.Width, size.Height), null, "Untitled");
+        OpenInNewSession(SpriteDocument.Create(size.Width, size.Height), null, "Untitled");
         StatusMessage = $"New {size.Width} x {size.Height} sprite";
     }
 
     [RelayCommand]
     private void Open()
     {
-        if (!ConfirmDiscardChanges()) return;
+        if (!CanOpenDocument)
+        {
+            StatusMessage = TabLimitMessage;
+            return;
+        }
         if (_dialogs.OpenFile(DialogService.OpenFilter, "Open") is { } path) OpenPath(path);
     }
 
     [RelayCommand]
     private void OpenRecent(string? path)
     {
-        if (path != null && ConfirmDiscardChanges()) OpenPath(path);
+        if (path != null) OpenPath(path);
     }
 
-    /// <summary>Opens a .pxs project, or an image file as a new unsaved sprite.</summary>
+    /// <summary>Opens a .pxs project, or an image file as a new unsaved sprite, in a new tab.</summary>
     public void OpenPath(string path)
     {
+        // Already open: switch to its tab and keep it as it is, unsaved edits included.
+        if (Sessions.FirstOrDefault(s => DocumentTabs.SamePath(s.FilePath, path)) is { } open)
+        {
+            ActivateSession(open);
+            StatusMessage = $"{open.Name} is already open; switched to it.";
+            return;
+        }
+        if (!CanOpenDocument)
+        {
+            StatusMessage = TabLimitMessage;
+            return;
+        }
         try
         {
             if (string.Equals(Path.GetExtension(path), ProjectFile.Extension, StringComparison.OrdinalIgnoreCase))
             {
-                LoadDocument(ProjectFile.Load(path), path, StripExtension(path));
+                OpenInNewSession(ProjectFile.Load(path), path, StripExtension(path));
                 AddRecent(path);
                 StatusMessage = $"Opened {Path.GetFileName(path)}";
                 AnnounceCycleWarnings();
@@ -61,7 +82,7 @@ public sealed partial class MainViewModel
             else
             {
                 var doc = ImageImporter.LoadDocument(path);
-                LoadDocument(doc, null, StripExtension(path));
+                OpenInNewSession(doc, null, StripExtension(path));
                 StatusMessage = $"Imported {Path.GetFileName(path)} ({doc.Frames.Count} frame(s)). Save to keep it as a .pxs sprite.";
                 AnnounceCycleWarnings();
             }
@@ -83,7 +104,7 @@ public sealed partial class MainViewModel
 
     private bool SaveDocumentAs()
     {
-        string? path = _dialogs.SaveFile(DialogService.ProjectFilter, "Save As", _documentName + ProjectFile.Extension);
+        string? path = _dialogs.SaveFile(DialogService.ProjectFilter, "Save As", DocumentName + ProjectFile.Extension);
         return path != null && SaveTo(path);
     }
 
@@ -106,10 +127,12 @@ public sealed partial class MainViewModel
     /// <summary>Bookkeeping after <paramref name="path"/> was written: name, path, clean marker and recent files.</summary>
     private void AfterSave(string path)
     {
-        _documentName = StripExtension(path);
+        ActiveSession.Name = StripExtension(path);
         FilePath = path;
         History.MarkSaved();
-        _autosave?.Discard();
+        ActiveSession.Autosave.Discard();
+        OnPropertyChanged(nameof(DocumentName));
+        OnPropertyChanged(nameof(Title));
         AddRecent(path);
         StatusMessage = $"Saved {Path.GetFileName(path)}";
     }
@@ -117,7 +140,11 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void ImportSheet()
     {
-        if (!ConfirmDiscardChanges()) return;
+        if (!CanOpenDocument)
+        {
+            StatusMessage = TabLimitMessage;
+            return;
+        }
         string? path = _dialogs.OpenFile(DialogService.ImageFilter, "Import Sprite Sheet");
         if (path == null) return;
         try
@@ -125,7 +152,7 @@ public sealed partial class MainViewModel
             var sheet = ImageImporter.LoadPixels(path);
             if (_dialogs.AskSheetSlice(sheet.Width, sheet.Height) is not { } slice) return;
             var doc = SpriteSheet.Slice(sheet, slice.FrameWidth, slice.FrameHeight, slice.SkipEmpty, slice.DurationMs);
-            LoadDocument(doc, null, StripExtension(path));
+            OpenInNewSession(doc, null, StripExtension(path));
             StatusMessage = $"Imported {doc.Frames.Count} frame(s) from {Path.GetFileName(path)}";
         }
         catch (Exception ex)
@@ -154,7 +181,7 @@ public sealed partial class MainViewModel
             ExportFormat.Ico => "Icon",
             _ => "PNG image",
         };
-        string? path = _dialogs.SaveFile($"{label} (*{ext})|*{ext}", "Export", _documentName + ext);
+        string? path = _dialogs.SaveFile($"{label} (*{ext})|*{ext}", "Export", DocumentName + ext);
         if (path == null) return;
 
         var snapshot = Document.Clone();

@@ -65,13 +65,23 @@ public partial class ModelWindow : Window
         SyncRig();
 
         _vm.CanvasChanged += OnCanvasChanged;
+        _vm.SessionShown += OnSessionShown;
         _timer.Tick += OnTick;
         _timer.Start();
         Closed += (_, _) =>
         {
             _timer.Stop();
             _vm.CanvasChanged -= OnCanvasChanged;
+            _vm.SessionShown -= OnSessionShown;
         };
+    }
+
+    /// <summary>Another tab is now shown: its tags and stack rig replace the ones this window was built from.</summary>
+    private void OnSessionShown(DocumentSession session)
+    {
+        SyncTags();
+        SyncRig();
+        Invalidate();
     }
 
     private bool HasModel => _model != null || _parts != null;

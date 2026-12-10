@@ -27,7 +27,12 @@ come from [Codixel](https://github.com/mankidev/codixel) (MIT), adapted to Pixel
 ## 2. Work in steps and look at every one
 
 1. `get_state` to see the size, layers, frames and palette.
-2. `new_sprite` (or reuse the open one). Pass `discard_changes` only if the user agreed to lose unsaved work.
+2. `new_sprite` (or reuse the open one). Each sprite opens in its own tab, named by `name` (default `Untitled`; a taken
+   name gets a number, such as `Untitled 2`). `list_documents` lists the open tabs and `switch_document` makes one active;
+   the other tools act on the active one. Pass `discard_changes` only with `new_tab=false`, and only if the user agreed
+   to lose unsaved work. To reuse cels from another open sprite, `copy_from_document` copies them into the active one
+   (`transparent`: `skip`, the default, keeps the target where the source is transparent; `replace` overwrites it).
+   `open_file` on a file that is already open switches to its tab.
 3. For a reference, either trace it or start from it:
    - `add_reference_image` adds a locked, half-transparent layer to trace over; it is never exported.
    - `pixelate_image` turns the picture itself into pixels on the active layer: it shrinks it to fit the canvas (or
@@ -37,8 +42,10 @@ come from [Codixel](https://github.com/mankidev/codixel) (MIT), adapted to Pixel
      Put it on its own layer so you can redo it.
 4. Draw one layer at a time: silhouette, then base colours, then shade and light, then details, then outline.
    Name layers (`add_layer`, `set_layer`) so the user can edit them later.
-5. After each step call `view_frame` and read it. On big canvases use its `x`, `y`, `width`, `height` to zoom in; the
-   whole frame is shrunk to fit 2048 px. Fix what you see before you go on.
+5. After each step call `view_frame` and read it. On big canvases use its `x`, `y`, `width`, `height` to zoom in. A
+   preview over 1024 px or about 700 KB is shrunk by a whole factor, and the reply says so. The background is a checkerboard
+   unless you pass `background` (a #RRGGBB colour, or `transparent`). If the client shows no image, pass `save_to` (an
+   absolute `.png` path; its folder is created) and open that file. Fix what you see before you go on.
 6. `set_active` so the user's window shows the frame you are on.
 7. Show the user a preview and ask before the next big step. Do not export sprite sheets or game files until they
    approve the look. A wrong first step is cheap to fix; a finished wrong sprite is not.
@@ -49,9 +56,9 @@ Never say "done" without having looked at the frame. If a step went wrong, `undo
 
 | Need | Tool |
 | --- | --- |
-| A few pixels, lines, rectangles, ellipses, fills | `draw` (a batch is one undo step; ops can be dithered 25/50/75%) |
+| A few pixels, lines, rectangles, ellipses, fills | `draw` (a batch is one undo step; ops can be dithered 25/50/75%). `on_error` skip (default) draws the valid ops and reports each bad one; `abort` draws nothing if any op is bad |
 | A whole sprite or tile you can lay out as text | `paint_rows` with a character-to-colour legend |
-| A picture to start from | `pixelate_image` |
+| A picture to start from | `pixelate_image` (`fit`: contain, cover, stretch or none; `anchor`; `x` and `y` to place it; `upscale` false keeps a small picture small) |
 | Read what is there | `get_pixels` (same text format as `paint_rows`) |
 | Smooth shading inside the palette | `gradient_fill` (linear, radial, distance; dither bayer/checker/none) |
 | Lettering | `draw_text` (3x5, 5x7, 9x11 fonts, scale, outline, shadow) |
@@ -79,8 +86,9 @@ Do not hand-write a pixel loop for something a built-in does.
 ## 5. Animation
 
 1. Finish and approve frame 0 first.
-2. `add_frame` with `duplicate_of` to start each new frame from an existing one, then adjust with `shift_cel`,
-   `copy_cel` and `draw`. Do not redraw each frame from scratch; the sprite will wobble.
+2. To repeat a cycle (a walk, four times over), use `copy_frames` with `times`: one step, one undo. For a new frame that
+   differs from an existing one, use `add_frame` with `duplicate_of`, then adjust with `shift_cel`, `copy_cel` and `draw`.
+   Do not redraw each frame from scratch; the sprite will wobble.
 3. Layers that do not change (background, body when only the tail moves): `add_frame` with `linked=true`, or
    `link_cels`, so they are stored once.
 4. `set_frame_duration` (100 ms is 10 fps). Use longer holds on key poses and shorter times on fast motion.
@@ -155,7 +163,7 @@ Before you present anything, look at it as a stranger would:
 Then:
 
 - `save` writes the `.pxs` project (keeps layers, frames, cycles). Always save one so the work can be edited later.
-- `export` writes PNG, BMP, ICO, PNG sequence, sprite sheet (with optional JSON), GIF, APNG or WebP. Scale up 2x to
+- `export` writes PNG, BMP, ICO, PNG sequence, sprite sheet (with optional JSON), GIF, APNG or WebP. Missing folders in the path are created. Scale up 2x to
   16x with nearest-neighbour; never smooth. Use `tag` or `split_by_tags` for one animation, and `bake_cycles` for
   colour cycling.
 
@@ -163,6 +171,7 @@ Then:
 
 - Do not draw a complex subject from imagination and hand it over without a preview and a question.
 - Do not walk away after a big step. Report what you did and what you checked, and ask what to change.
-- Do not discard the user's unsaved work (`new_sprite`, `open_file` need `discard_changes`; ask first).
+- Do not discard the user's unsaved work (`new_sprite` or `open_file` with `new_tab=false` need `discard_changes`; ask
+  first). Opening in a new tab keeps the other sprites.
 - Do not invent facts about a real person, character or game the user did not tell you.
 - Do not claim it looks good without having viewed it.
