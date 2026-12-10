@@ -258,8 +258,8 @@ Download `PixelStudio-<version>-x64.msi` from the [Releases](https://github.com/
 To build it yourself (needs the [WiX Toolset](https://wixtoolset.org) CLI with its UI extension, and a Six Labors licence file, see below):
 ```
 wix extension add -g WixToolset.UI.wixext
-dotnet publish src/PixelArtStudio -c Release -r win-x64 --self-contained -p:Version=1.5.0 -p:SixLaborsLicenseFile=<path to sixlabors.lic> -o artifacts/publish
-wix build installer/Package.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=1.5.0 -d PublishDir=<full path to artifacts/publish> -o artifacts/PixelStudio-1.5.0-x64.msi
+dotnet publish src/PixelArtStudio -c Release -r win-x64 --self-contained -p:Version=1.6.0 -p:SixLaborsLicenseFile=<path to sixlabors.lic> -o artifacts/publish
+wix build installer/Package.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=1.6.0 -d PublishDir=<full path to artifacts/publish> -o artifacts/PixelStudio-1.6.0-x64.msi
 ```
 
 The app icon, the splash screen and the installer images were drawn in Pixel Studio. Their sources are in `art/` (`icon-16.pxs`, `icon-32.pxs`, `installer-dialog.pxs`, `installer-banner.pxs`) and `src/PixelArtStudio/Assets/splash.pxs`; open them in the app to see their layers and colour cycles.
