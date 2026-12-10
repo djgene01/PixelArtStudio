@@ -77,27 +77,94 @@ public sealed class DrawingTools(IStudioSession session)
                  "Types: pixels {points, color}, line {x0,y0,x1,y1,color}, rect {x0,y0,x1,y1,color,filled}, " +
                  "ellipse {x0,y0,x1,y1,color,filled} (inscribed in the box), fill {x,y,color,contiguous}, " +
                  "clear {x0,y0,x1,y1} (or no coordinates to clear the whole cel). Ops run in order; pixels outside the canvas are ignored. " +
-                 "Colours replace pixels (no blending); use transparent to erase. Any op can take dither 25/50/75 for a Bayer pattern.")]
+                 "Colours replace pixels (no blending); use transparent to erase. Any op can take dither 25/50/75 for a Bayer pattern. " +
+                 "on_error skip (default): the valid ops are drawn as one undo step and each invalid op is reported by index and reason. " +
+                 "on_error abort: nothing is drawn if any op is invalid, and the error lists every invalid op.")]
     public Task<string> Draw(
         [Description("Operations to apply, in order.")] DrawOp[] ops,
         [Description("Frame index. Default: the active frame.")] int? frame = null,
-        [Description("Layer index (0 is the bottom). Default: the active layer.")] int? layer = null)
+        [Description("Layer index (0 is the bottom). Default: the active layer.")] int? layer = null,
+        [Description("skip (default): draw the valid ops and report the skipped ones. abort: draw nothing if any op is invalid.")] string on_error = "skip")
     {
         if (ops == null || ops.Length == 0) throw new McpException("ops must contain at least one operation.");
-        var actions = ops.Select((op, i) => Compile(op, i)).ToList();
+        bool skip = on_error?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "skip" => true,
+            "abort" => false,
+            _ => throw new McpException($"on_error must be 'skip' or 'abort' (got '{on_error}')."),
+        };
+
+        var valid = new List<(int Index, Action<PixelBuffer, StrokeRecorder> Apply)>();
+        var skipped = new List<SkippedOp>();
+        for (int i = 0; i < ops.Length; i++)
+        {
+            try
+            {
+                valid.Add((i, Compile(ops[i], i)));
+            }
+            catch (McpException ex)
+            {
+                skipped.Add(new SkippedOp(i, ops[i].Type, Reason(ex.Message, i)));
+            }
+        }
+        if (!skip && skipped.Count > 0)
+            throw new McpException($"Nothing drawn: {skipped.Count} of {ops.Length} op(s) are invalid. {Describe(skipped, int.MaxValue)}");
+        if (valid.Count == 0)
+            throw new McpException($"Nothing drawn: every op is invalid. {Describe(skipped, int.MaxValue)}");
 
         return session.RunAsync(e =>
         {
             int f = Frame(e, frame), l = Layer(e, layer);
             RefuseLocked(e, l);
+            var failed = new List<SkippedOp>();
             bool changed = e.EditCel(ops.Length == 1 ? $"Draw {ops[0].Type}" : $"Draw ({ops.Length} ops)", f, l, (cel, recorder) =>
             {
-                foreach (var action in actions) action(cel, recorder);
+                foreach (var (index, apply) in valid)
+                {
+                    if (!skip)
+                    {
+                        apply(cel, recorder);
+                        continue;
+                    }
+                    try
+                    {
+                        apply(cel, recorder);
+                    }
+                    catch (McpException ex)
+                    {
+                        failed.Add(new SkippedOp(index, ops[index].Type, Reason(ex.Message, index)));
+                    }
+                }
             });
-            return changed
-                ? $"Drew {ops.Length} op(s) on frame {f}, {LayerLabel(e, l)}."
-                : $"No pixels changed on frame {f}, {LayerLabel(e, l)}.";
+
+            var allSkipped = skipped.Concat(failed).OrderBy(s => s.Index).ToList();
+            int drawn = valid.Count - failed.Count;
+            string summary = changed
+                ? $"Drew {drawn} of {ops.Length} op(s)"
+                : $"No pixels changed by {drawn} of {ops.Length} op(s)";
+            string where = $"on frame {f}, {LayerLabel(e, l)}";
+            return allSkipped.Count == 0
+                ? $"{summary} {where}."
+                : $"{summary} {where}. Skipped {allSkipped.Count}: {Describe(allSkipped, ReplyLimit)}.";
         });
+    }
+
+    private const int ReplyLimit = 20;
+
+    private sealed record SkippedOp(int Index, string Type, string Reason);
+
+    /// <summary>Strips the "ops[i]" prefix that <see cref="Compile"/> puts on its messages, leaving the reason.</summary>
+    private static string Reason(string message, int index)
+    {
+        string prefix = $"ops[{index}]";
+        return message.StartsWith(prefix, StringComparison.Ordinal) ? message[prefix.Length..].TrimStart('.', ':', ' ') : message;
+    }
+
+    /// <summary>"op 3 (line): reason" entries, separated by semicolons; past <paramref name="limit"/> entries, "and N more".</summary>
+    private static string Describe(IReadOnlyList<SkippedOp> items, int limit)
+    {
+        string text = string.Join("; ", items.Take(limit).Select(s => $"op {s.Index} ({s.Type}): {s.Reason}"));
+        return items.Count > limit ? $"{text}; and {items.Count - limit} more" : text;
     }
 
     [McpServerTool(Name = "paint_rows")]

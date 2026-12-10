@@ -22,7 +22,8 @@ public sealed class StackTools(IStudioSession session)
     [McpServerTool(Name = "view_stack", ReadOnly = true)]
     [Description("Returns a PNG preview of the sprite stacked into a 3D model (sprite stacking), seen from several angles side by side. " +
                  "Use it to check a model while you draw its slices, before export_model. For a sprite with a stack rig, " +
-                 "view_stack_pose shows the rig posed (rest pose or an animation).")]
+                 "view_stack_pose shows the rig posed (rest pose or an animation). The background is a checkerboard unless background is set. " +
+                 "Previews over 1024 px or 700 KB are shrunk; save_to writes the full-size PNG.")]
     public async Task<IEnumerable<ContentBlock>> ViewStack(
         [Description(SourceHelp)] string source = "frames",
         [Description("frames: first (bottom) frame. Default 0.")] int? first_frame = null,
@@ -32,15 +33,19 @@ public sealed class StackTools(IStudioSession session)
         [Description("Voxels per slice, 1-32: how tall each slice is. Default 1.")] int slice_thickness = 1,
         [Description("How many angles, 1-16, spread over a full turn. Default 4.")] int angles = 4,
         [Description("Turn of the first view in degrees. Default 0 (the canvas bottom faces the viewer).")] double yaw = 0,
-        [Description("Camera height in degrees, 15 (side) to 90 (straight down). Default 45.")] double pitch = StackRenderer.DefaultPitch)
+        [Description("Camera height in degrees, 15 (side) to 90 (straight down). Default 45.")] double pitch = StackRenderer.DefaultPitch,
+        [Description("Backdrop behind the model: a #RRGGBB colour, or 'transparent' to keep transparency. Default: a grey checkerboard.")] string? background = null,
+        [Description("Optional absolute .png path: also writes the full-size preview there (folders are created).")] string? save_to = null)
     {
         if (angles is < 1 or > MaxAngles) throw new McpException($"angles must be 1 to {MaxAngles} (got {angles}).");
         if (!double.IsFinite(yaw) || !double.IsFinite(pitch)) throw new McpException("yaw and pitch must be numbers.");
         if (pitch is < StackRenderer.MinPitch or > StackRenderer.MaxPitch)
             throw new McpException($"pitch must be {StackRenderer.MinPitch} to {StackRenderer.MaxPitch} degrees (got {pitch}).");
+        var backdrop = Backdrop(background);
+        CheckSavePath(save_to);
 
         var (doc, options) = await Snapshot(source, first_frame, last_frame, tag, frame, slice_thickness);
-        var (png, label) = await Task.Run(() => Run(() =>
+        var (image, label) = await Task.Run(() => Run(() =>
         {
             var model = VoxelModel.Build(doc, options);
             int size = StackRenderer.ImageSize(model);
@@ -59,10 +64,10 @@ public sealed class StackTools(IStudioSession session)
             int scale = Math.Clamp(ViewTools.TargetSheetSize / Math.Max(sheet.Width, sheet.Height), 1, ViewTools.MaxScale);
             string turns = string.Join(", ", Enumerable.Range(0, angles)
                 .Select(i => ((yaw + i * 360.0 / angles) % 360).ToString("0.#", CultureInfo.InvariantCulture)));
-            return (EncodePng(OnBackground(Compositor.Scale(sheet, scale), 0xFF2A2D36)),
+            return (backdrop(Compositor.Scale(sheet, scale)),
                 $"Sprite stack {Describe(model)}, pitch {pitch.ToString("0.#", CultureInfo.InvariantCulture)}, yaw {turns} degrees, shown at {scale}x.");
         }));
-        return [new TextContentBlock { Text = label }, ImageContentBlock.FromBytes(png, "image/png")];
+        return PreviewBlocks(image, label, save_to);
     }
 
     [McpServerTool(Name = "export_model")]
@@ -72,7 +77,7 @@ public sealed class StackTools(IStudioSession session)
                  "A sprite with a stack rig (set_stack_rig) exports as a rigged model: each bone is a node, the animations are " +
                  "glTF animations, and the reply lists the bones and animations. Planes are never rigged.")]
     public async Task<string> ExportModel(
-        [Description("Absolute output path ending in .glb.")] string path,
+        [Description("Absolute output path ending in .glb; its folder is created when missing.")] string path,
         [Description(SourceHelp)] string source = "frames",
         [Description("frames: first (bottom) frame. Default 0.")] int? first_frame = null,
         [Description("frames: last (top) frame. Default: the last frame.")] int? last_frame = null,
@@ -91,8 +96,6 @@ public sealed class StackTools(IStudioSession session)
         CheckAbsolute(path);
         if (!string.Equals(Path.GetExtension(path), ModelExporter.Extension, StringComparison.OrdinalIgnoreCase))
             throw new McpException($"export_model writes {ModelExporter.Extension} files (got '{path}').");
-        string? dir = Path.GetDirectoryName(path);
-        if (dir == null || !Directory.Exists(dir)) throw new McpException($"The folder '{dir}' does not exist.");
         var modelStyle = ParseEnum(style, "style", ModelStyle.Voxels);
 
         var (doc, stack) = await Snapshot(source, first_frame, last_frame, tag, frame, slice_thickness);

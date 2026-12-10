@@ -41,6 +41,54 @@ public sealed class FrameTools(IStudioSession session)
                 : $"Added blank frame {index}. The sprite has {e.Document.Frames.Count} frames.";
         });
 
+    [McpServerTool(Name = "copy_frames")]
+    [Description("Copies a range of frames one or more times, as one undo step. Use it to repeat an animation cycle (for example " +
+                 "walk four times) or to copy a run of frames elsewhere. Cels are deep copies, not links, and durations are kept. " +
+                 "insert (default) puts the copies in as new frames from to on, shifting tags as add_frame does. insert=false " +
+                 "overwrites the frames from to on and adds frames when they run out. layers limits the copied layers; the " +
+                 "other layers are blank in the copies.")]
+    public Task<string> CopyFrames(
+        [Description("First frame of the source range.")] int first,
+        [Description("Last frame of the source range, inclusive. Default: first.")] int? last = null,
+        [Description("Frame index where the copies start. Default: right after the source range.")] int? to = null,
+        [Description("How many copies of the range to make. Default 1.")] int times = 1,
+        [Description("Layer indices to copy. Default: all layers.")] int[]? layers = null,
+        [Description("true (default): insert the copies as new frames. false: overwrite the frames from to on.")] bool insert = true,
+        [Description("Copy each frame's duration. Default true. When false, the copies use the duration of the frame before to.")] bool durations = true) =>
+        session.RunAsync(e =>
+        {
+            var doc = e.Document;
+            int count = doc.Frames.Count;
+            CheckIndex(first, count, "first");
+            int end = last ?? first;
+            CheckIndex(end, count, "last");
+            if (end < first) throw new McpException($"last {end} is before first {first}.");
+            if (times < 1) throw new McpException($"times must be 1 or more (got {times}).");
+            int size = end - first + 1;
+            long total = (long)size * times;
+            int target = to ?? end + 1;
+            if (target < 0 || target > count) throw new McpException($"to {target} is out of range (0-{count}).");
+            if (layers is { Length: 0 }) throw new McpException("layers must list at least one layer.");
+            if (layers != null)
+                foreach (int l in layers) CheckIndex(l, doc.Layers.Count, "layers");
+
+            long newCount = insert ? count + total : Math.Max(count, target + total);
+            if (newCount > SpriteDocument.MaxFrames)
+                throw new McpException($"The sprite would have {newCount} frames; the limit is {SpriteDocument.MaxFrames}. Copy fewer frames or times.");
+            long addedFrames = newCount - count;
+            CheckBudgetWith(doc, (int)(addedFrames * doc.Layers.Count), doc.Layers.Count, (int)newCount);
+
+            (int First, int Last) placed = default;
+            e.EditDocument(insert ? "Copy frames" : "Copy frames over", d =>
+                placed = d.CopyFrames(first, end, target, times, layers, durations, insert));
+            e.ActiveFrame = placed.First;
+            return insert
+                ? $"Copied frames {first}-{end} ({size} frame(s)) {times} time(s): new frames {placed.First}-{placed.Last}. " +
+                  $"The sprite has {e.Document.Frames.Count} frames."
+                : $"Copied frames {first}-{end} ({size} frame(s)) {times} time(s) over frames {placed.First}-{placed.Last}. " +
+                  $"The sprite has {e.Document.Frames.Count} frames.";
+        });
+
     [McpServerTool(Name = "delete_frame", Destructive = true)]
     [Description("Deletes a frame. The last remaining frame cannot be deleted.")]
     public Task<string> DeleteFrame(

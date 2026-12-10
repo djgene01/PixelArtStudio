@@ -67,6 +67,10 @@
                 <MenuItem Header="_Save" Command="{Binding SaveCommand}" InputGestureText="Ctrl+S" />
                 <MenuItem Header="Save _As..." Command="{Binding SaveAsCommand}" InputGestureText="Ctrl+Shift+S" />
                 <Separator />
+                <MenuItem Header="Close _Tab" Command="{Binding CloseTabCommand}" InputGestureText="Ctrl+W" />
+                <MenuItem Header="_Next Tab" Command="{Binding NextTabCommand}" InputGestureText="Ctrl+Tab" />
+                <MenuItem Header="_Previous Tab" Command="{Binding PreviousTabCommand}" InputGestureText="Ctrl+Shift+Tab" />
+                <Separator />
                 <MenuItem Header="_Import Sprite Sheet..." Command="{Binding ImportSheetCommand}" />
                 <MenuItem Header="_Export..." Command="{Binding ExportCommand}" InputGestureText="Ctrl+E" />
                 <MenuItem Header="3D _Model (Sprite Stack)..." Command="{Binding ShowModelCommand}" InputGestureText="Ctrl+M" />
@@ -632,6 +636,52 @@
                         <Image Source="{Binding PreviewImage}" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor" />
                     </Border>
                 </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Tab strip: one tab per open sprite. Click to show, middle-click or × to close (Ctrl+W closes the active one). -->
+        <Border DockPanel.Dock="Top" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="0,0,0,1">
+            <ScrollViewer x:Name="TabScroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                          Focusable="False" PreviewMouseWheel="OnTabStripWheel" Padding="6,4,6,0">
+                <ItemsControl x:Name="TabItems" ItemsSource="{Binding Sessions}" Focusable="False">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:DocumentSession}">
+                            <Border x:Name="Tab" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}"
+                                    BorderThickness="1,1,1,0" CornerRadius="5,5,0,0" Padding="10,3,4,3" Margin="0,0,4,0" Cursor="Hand"
+                                    ToolTip="{Binding PathText}">
+                                <Border.InputBindings>
+                                    <MouseBinding Gesture="LeftClick" Command="{Binding DataContext.ActivateTabCommand, ElementName=TabItems}"
+                                                  CommandParameter="{Binding}" />
+                                    <MouseBinding Gesture="MiddleClick" Command="{Binding DataContext.CloseTabCommand, ElementName=TabItems}"
+                                                  CommandParameter="{Binding}" />
+                                </Border.InputBindings>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="TabName" Text="{Binding Name}" MaxWidth="180" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" Foreground="{StaticResource DimText}" />
+                                    <TextBlock Text="•" Foreground="{StaticResource WarningText}" Margin="6,0,0,0" VerticalAlignment="Center"
+                                               Visibility="{Binding IsDirty, Converter={StaticResource BoolToVisible}}"
+                                               AutomationProperties.Name="Unsaved changes" />
+                                    <Button Content="×" Command="{Binding DataContext.CloseTabCommand, ElementName=TabItems}"
+                                            CommandParameter="{Binding}" Background="Transparent" BorderThickness="0" Padding="5,0"
+                                            Margin="6,0,0,0" Foreground="{StaticResource DimText}" Cursor="Hand"
+                                            ToolTip="Close (Ctrl+W)" AutomationProperties.Name="Close tab" />
+                                </StackPanel>
+                            </Border>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                    <Setter TargetName="Tab" Property="Background" Value="{StaticResource WorkspaceBackground}" />
+                                    <Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource ActiveFrameBorder}" />
+                                    <Setter TargetName="TabName" Property="Foreground" Value="White" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
             </ScrollViewer>
         </Border>
 

@@ -118,7 +118,8 @@ public sealed class RigTools(IStudioSession session)
     [McpServerTool(Name = "view_stack_pose", ReadOnly = true)]
     [Description("Shows the stack rig posed, without changing anything: one PNG with a render of the posed model for each time, side by side. " +
                  "Each bone's pivot is marked with a white square with a black outline (where the joint lands). Use it to check an animation " +
-                 "before export_model. Frames are the slices, as in view_stack. At most 12 times.")]
+                 "before export_model. Frames are the slices, as in view_stack. At most 12 times. The background is a checkerboard unless " +
+                 "background is set. Previews over 1024 px or 700 KB are shrunk; save_to writes the full-size PNG.")]
     public async Task<IEnumerable<ContentBlock>> ViewStackPose(
         [Description("Animation to pose. Default: the rest pose.")] string? animation = null,
         [Description("Times in ms to draw, 1 to 12 of them. Default: 6 evenly spaced times across the animation, or [0] for the rest pose.")]
@@ -129,13 +130,17 @@ public sealed class RigTools(IStudioSession session)
         [Description("frames: last (top) frame. Default: the last frame.")] int? last_frame = null,
         [Description("frames: use this tag's frames as the slices.")] string? tag = null,
         [Description("Voxels per slice, 1-32. Default 1.")] int slice_thickness = 1,
-        [Description("Mark each bone's pivot with a white square and black outline. Default true.")] bool show_pivots = true)
+        [Description("Mark each bone's pivot with a white square and black outline. Default true.")] bool show_pivots = true,
+        [Description("Backdrop behind the model: a #RRGGBB colour, or 'transparent' to keep transparency. Default: a grey checkerboard.")] string? background = null,
+        [Description("Optional absolute .png path: also writes the full-size preview there (folders are created).")] string? save_to = null)
     {
         if (!double.IsFinite(yaw) || !double.IsFinite(pitch)) throw new McpException("yaw and pitch must be numbers.");
         if (pitch is < StackRenderer.MinPitch or > StackRenderer.MaxPitch)
             throw new McpException($"pitch must be {StackRenderer.MinPitch} to {StackRenderer.MaxPitch} degrees (got {pitch}).");
         if (times_ms != null && (times_ms.Length is < 1 or > MaxPoseTimes || times_ms.Any(t => t < 0)))
             throw new McpException($"times_ms must hold 1 to {MaxPoseTimes} times, none negative.");
+        var backdrop = Backdrop(background);
+        CheckSavePath(save_to);
 
         var (doc, options) = await new StackTools(session).Snapshot("frames", first_frame, last_frame, tag, null, slice_thickness);
         var rig = doc.StackRig ?? throw new McpException("The sprite has no stack rig. Set one with set_stack_rig first.");
@@ -150,7 +155,7 @@ public sealed class RigTools(IStudioSession session)
             ? new[] { 0 }
             : Enumerable.Range(0, 6).Select(i => (int)Math.Round(i * duration / 6.0)).ToArray());
 
-        var (png, text) = await Task.Run(() => Guard(() =>
+        var (image, text) = await Task.Run(() => Guard(() =>
         {
             var parts = RiggedModel.Build(doc, rig, options);
 
@@ -177,15 +182,14 @@ public sealed class RigTools(IStudioSession session)
             }
 
             int scale = Math.Clamp(ViewTools.TargetSheetSize / Math.Max(sheet.Width, sheet.Height), 1, ViewTools.MaxScale);
-            var pixels = OnBackground(Compositor.Scale(sheet, scale), 0xFF2A2D36);
             string which = clip == null ? "rest pose" : $"animation '{clip.Name}'";
             string shown = string.Join(", ", times.Select(t => t + " ms"));
-            return (EncodePng(pixels),
+            return (backdrop(Compositor.Scale(sheet, scale)),
                 $"Stack rig pose, {which}, at {shown}, yaw {yaw.ToString("0.#", CultureInfo.InvariantCulture)}, " +
                 $"pitch {pitch.ToString("0.#", CultureInfo.InvariantCulture)} degrees. " +
                 (show_pivots ? "White squares mark the pivots. " : "") + $"Shown at {scale}x.");
         }));
-        return [new TextContentBlock { Text = text }, ImageContentBlock.FromBytes(png, "image/png")];
+        return PreviewBlocks(image, text, save_to);
     }
 
     // ---- Helpers ----

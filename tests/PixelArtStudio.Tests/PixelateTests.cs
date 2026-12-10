@@ -188,4 +188,31 @@ public class PixelateTests : IDisposable
         await new ArtTools(studio).PixelateImage(Save(RedOnWhite(16)), use_current_palette: true);
         Assert.Single(studio.Document.Cycles);
     }
+
+    [Fact]
+    public async Task Tool_StretchAtAnExplicitPosition()
+    {
+        var studio = new FakeStudio(16, 16);
+
+        await new ArtTools(studio).PixelateImage(Save(Solid(64, 16, Red)), width: 8, height: 8, fit: "stretch", x: 2, y: 3, set_palette: false);
+
+        var cel = studio.Document.GetCel(0, 0);
+        Assert.Equal(Red, cel.Get(2, 3));
+        Assert.Equal(Red, cel.Get(9, 10));
+        Assert.Equal(0u, cel.Get(10, 3));
+        Assert.Equal(0u, cel.Get(2, 2));
+    }
+
+    [Fact]
+    public async Task Tool_RejectsUnknownFitAndAnchor()
+    {
+        var studio = new FakeStudio(16, 16);
+        string path = Save(RedOnWhite(16));
+
+        var badFit = await Assert.ThrowsAsync<McpException>(() => new ArtTools(studio).PixelateImage(path, fit: "zoom"));
+        Assert.Contains("contain, cover, stretch, none", badFit.Message);
+        var badAnchor = await Assert.ThrowsAsync<McpException>(() => new ArtTools(studio).PixelateImage(path, anchor: "middle"));
+        Assert.Contains("top_left", badAnchor.Message);
+        Assert.Equal(0, studio.History.Count);
+    }
 }

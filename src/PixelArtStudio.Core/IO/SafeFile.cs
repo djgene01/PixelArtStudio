@@ -13,12 +13,14 @@ public static class SafeFile
 
     public const int SwapRetryDelayMs = 150;
 
+    /// <summary>Creates the target's folder (and any parents) when it is missing.</summary>
     /// <exception cref="IOException">The file could not be written; the previous file, if any, is unchanged.</exception>
     /// <exception cref="UnauthorizedAccessException">The target is read-only or not writable; it is unchanged.</exception>
     public static void Write(string path, Action<Stream> write)
     {
         string fullPath = Path.GetFullPath(path);
         string dir = Path.GetDirectoryName(fullPath) ?? ".";
+        EnsureFolder(dir);
         string tempPath = Path.Combine(dir, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
         try
         {
@@ -66,6 +68,24 @@ public static class SafeFile
             }
         }
         File.Move(tempPath, path, overwrite: true);
+    }
+
+    /// <summary>Creates <paramref name="dir"/> if needed, and names it in the error when that fails.</summary>
+    private static void EnsureFolder(string dir)
+    {
+        if (Directory.Exists(dir)) return;
+        try
+        {
+            Directory.CreateDirectory(dir);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            throw new UnauthorizedAccessException($"Could not create the folder '{dir}': {ex.Message}", ex);
+        }
+        catch (IOException ex)
+        {
+            throw new IOException($"Could not create the folder '{dir}': {ex.Message}", ex);
+        }
     }
 
     private static void TryDelete(string path)

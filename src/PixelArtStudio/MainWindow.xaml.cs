@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Threading;
 using PixelArtStudio.Services;
 using PixelArtStudio.Tools;
 using PixelArtStudio.ViewModels;
@@ -14,6 +15,12 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
 
+    /// <summary>Scroll position of each tab's canvas, so switching back returns to where the user was.</summary>
+    private readonly Dictionary<int, Point> _scrollByTab = [];
+
+    /// <summary>The tab whose canvas scroll position the scroller currently shows.</summary>
+    private int _scrolledTab = -1;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -21,6 +28,8 @@ public partial class MainWindow : Window
         DataContext = _vm;
         PixelView.Editor = _vm;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
+        _vm.SessionShowing += OnSessionShowing;
+        _vm.SessionShown += OnSessionShown;
         Loaded += (_, _) =>
         {
             UpdateViewportSize();
@@ -38,9 +47,36 @@ public partial class MainWindow : Window
             FramesList.ScrollIntoView(item);
     }
 
+    /// <summary>Before another tab is shown: remember where this tab's canvas is scrolled to.</summary>
+    private void OnSessionShowing(DocumentSession next)
+    {
+        if (_scrolledTab >= 0) _scrollByTab[_scrolledTab] = new Point(CanvasScroller.HorizontalOffset, CanvasScroller.VerticalOffset);
+    }
+
+    /// <summary>After a tab is shown: bring back its scroll position and make its tab visible in the strip.</summary>
+    private void OnSessionShown(DocumentSession session)
+    {
+        _scrolledTab = session.Id;
+        // The canvas lays out its new size after this call; restore once that has happened.
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+        {
+            var offset = _scrollByTab.GetValueOrDefault(session.Id);
+            CanvasScroller.ScrollToHorizontalOffset(offset.X);
+            CanvasScroller.ScrollToVerticalOffset(offset.Y);
+            if (TabItems.ItemContainerGenerator.ContainerFromItem(session) is FrameworkElement tab) tab.BringIntoView();
+        });
+    }
+
+    /// <summary>The tab strip scrolls sideways with the wheel.</summary>
+    private void OnTabStripWheel(object sender, MouseWheelEventArgs e)
+    {
+        TabScroller.ScrollToHorizontalOffset(TabScroller.HorizontalOffset - e.Delta);
+        e.Handled = true;
+    }
+
     private void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (!_vm.ConfirmDiscardChanges()) e.Cancel = true;
+        if (!_vm.ConfirmCloseAll()) e.Cancel = true;
     }
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();
@@ -137,6 +173,8 @@ public partial class MainWindow : Window
                 Key.D0 or Key.NumPad0 => _vm.ZoomFitCommand,
                 Key.D1 or Key.NumPad1 => _vm.ZoomActualCommand,
                 Key.G when !typing => _vm.ToggleGridCommand,
+                Key.W when !typing => _vm.CloseTabCommand,
+                Key.Tab => _vm.NextTabCommand,
                 _ => null,
             };
         }
@@ -150,6 +188,7 @@ public partial class MainWindow : Window
             {
                 Key.S => _vm.SaveAsCommand,
                 Key.Z when !typing => _vm.RedoCommand,
+                Key.Tab => _vm.PreviousTabCommand,
                 _ => null,
             };
         }

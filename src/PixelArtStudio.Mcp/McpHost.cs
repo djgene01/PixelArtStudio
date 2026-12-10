@@ -22,9 +22,14 @@ public static class McpHost
         - Frame and layer indices are 0-based. Layer 0 is the bottom layer.
         - Colours are #RRGGBB, #RRGGBBAA or "transparent".
         - frame and layer arguments default to the active frame and layer.
+        - Several sprites can be open at once, each in its own tab with its own undo history. Tools act on the active
+          one. list_documents shows them, switch_document makes another one active, and new_sprite or open_file open
+          a new tab (new_tab=false replaces the active sprite instead). close_document closes one; copy_from_document
+          copies cels from another open sprite into the active one, as one undo step. get_state names the active sprite.
         Recommended loop: get_state, then draw (draw or paint_rows), then check the result with view_frame
         or view_animation, then save (.pxs project) and/or export (PNG, GIF, sprite sheet...).
         For animations, build one frame, then add_frame with duplicate_of and adjust it (shift_cel, draw).
+        To repeat a run of frames (a walk cycle, a loop), use copy_frames with times: one undo step for all copies.
         Use set_active to show the user the frame you are working on.
         Canvases go up to 4096x4096. On big canvases, draw in parts and check detail with view_frame's x, y, width
         and height region; the whole frame is shrunk to fit 2048 px.

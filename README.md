@@ -31,6 +31,7 @@ A 30-second papercraft pop-up tour of pixel art drawn in PixelArtStudio by Claud
   - Palette: PICO-8 + DawnBringer 32 by default, and you can load or save `.hex` and `.gpl` files.
   - Palette swap: replace a swatch with the primary colour, optionally recolouring every pixel of the old colour in one undo step. Reorder swatches with ◀ and ▶.
 - **Colour cycling:** the classic palette-swap animation (water, fire, waterfalls) without extra frames. See [Colour cycling](#colour-cycling).
+- **Tabs:** several sprites can be open at once, each in its own tab with its own undo history. Click a tab to switch, middle-click or × to close it, and use Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W (see [Shortcuts](#shortcuts)). Opening a `.pxs` that is already open switches to its tab.
 - **Layers:** visibility, opacity, rename, reorder, duplicate and merge down.
   - Lock, blend modes (normal, add, screen, multiply; over transparent pixels every mode looks normal) and groups that hide or fade their layers together.
   - Reference image: a locked, half-transparent layer to trace over, left out of exports and thumbnails.
@@ -166,21 +167,25 @@ The app must be running before Claude connects.
     }
   }
   ```
+  If your client accepts a direct HTTP server, prefer that over the `mcp-remote` bridge, which sits between the client and the app and can drop or mangle large results: `{ "type": "http", "url": "http://127.0.0.1:47821/mcp" }`.
+
+Previews (`view_frame`, `view_animation`, `view_stack`, `view_stack_pose`, `view_wind_pose`, `view_flow_field`) come back with a text line that says what was drawn and what was sent. The background is a grey checkerboard unless `background` is set (a colour, or `transparent` to keep the alpha channel), so transparent pixels stay visible. A PNG is sent at most 1024 px on its longer side and about 700 KB; larger previews are shrunk by a whole factor (nearest-neighbour) and the text says so. Pass `save_to` (an absolute `.png` path) to also write the full-size preview to a file; its folder is created.
 
 Then ask, for example, "Create a 16x16 4-frame bouncing ball and export it as a GIF to C:\Sprites\ball.gif".
 
 | Tools | What they do |
 | --- | --- |
-| `get_state` | Size, layers (with lock, blend, group, reference), groups, frames, durations, tags, linked cels, palette, colour cycles and their warnings, active frame and layer, unsaved flag |
-| `new_sprite`, `open_file`, `save`, `export` | New sprite, open `.pxs` or an image, save `.pxs`, export PNG/BMP/ICO/PNG sequence/sprite sheet/GIF/APNG/WebP (optionally baking colour cycling, one tag, or one file per tag); multi-frame exports report the loop length and image count |
-| `draw` | A batch of pixels, lines, rectangles, ellipses, fills and clears as one undo step; any op can be dithered 25/50/75% |
+| `get_state` | Active sprite id and name, size, layers (with lock, blend, group, reference), groups, frames, durations, tags, linked cels, palette, colour cycles and their warnings, active frame and layer, unsaved flag |
+| `new_sprite`, `open_file`, `save`, `export` | New sprite (optional `name`), open `.pxs` or an image, save `.pxs`, export PNG/BMP/ICO/PNG sequence/sprite sheet/GIF/APNG/WebP (optionally baking colour cycling, one tag, or one file per tag); multi-frame exports report the loop length and image count. `new_sprite` and `open_file` open a new tab by default (`new_tab`); `new_tab=false` replaces the active sprite. `new_sprite` takes an optional `name` (default `Untitled`); tab names are kept unique (`Untitled 2`, …). `open_file` on a `.pxs` that is already open switches to its tab instead of opening it again. Export and save create missing folders |
+| `list_documents`, `switch_document`, `close_document`, `copy_from_document` | Several sprites can be open at once (up to 16), each in its own tab with its own undo history. `list_documents` shows them and marks the active one; `switch_document` makes one active (by id or name); `close_document` closes one (refuses unsaved changes unless `discard`); `copy_from_document` copies cels from another open sprite into the active one as one undo step, with an offset, and leaves the source unchanged. `transparent=skip` (default) leaves the target's pixels where the source is transparent (semi-transparent pixels are blended over); `transparent=replace` overwrites them |
+| `draw` | A batch of pixels, lines, rectangles, ellipses, fills and clears as one undo step; any op can be dithered 25/50/75%. `on_error` skip (default) draws the valid ops and reports each invalid one; `abort` draws nothing if any op is invalid |
 | `draw_text` | Text in a pixel font (small 3x5, regular 5x7, bold 9x11) with scale, outline and drop shadow |
 | `gradient_fill` | Dithered, palette-only gradient (linear, radial, distance; optional repeat) from colours, a palette range or a colour cycle's slots |
-| `pixelate_image` | Turn a picture file into pixel art on a cel: shrinks it to fit (keeping its proportions), optionally removes a plain background, and limits it to a palette (built from the picture, or the current one) with optional Bayer dither |
+| `pixelate_image` | Turn a picture file into pixel art on a cel: shrinks it to fit (keeping its proportions), optionally removes a plain background, and limits it to a palette (built from the picture, or the current one) with optional Bayer dither. `fit` (contain, cover, stretch, none), `anchor` (where it sits and which part is kept when cropping), `x` / `y` (top-left corner, may be off the canvas) and `upscale` (false keeps a small picture at its size) place it |
 | `outline`, `drop_shadow` | Outline (outer or inner) or hard shadow of a layer or region, in one frame or all |
 | `paint_rows`, `get_pixels` | Write or read pixels as text rows with a character-to-colour legend |
-| `view_frame`, `view_animation` | PNG previews of one frame (or a region, or at a colour cycling time), or all frames side by side, for Claude to check its work |
-| `add_frame`, `delete_frame`, `move_frame`, `set_frame_duration` | Timeline editing (`add_frame` can duplicate a frame or add a linked one) |
+| `view_frame`, `view_animation` | PNG previews of one frame (or a region, or at a colour cycling time), or all frames side by side, for Claude to check its work; `save_to` also writes the full-size PNG to a file |
+| `add_frame`, `copy_frames`, `delete_frame`, `move_frame`, `set_frame_duration` | Timeline editing (`add_frame` can duplicate a frame or add a linked one; `copy_frames` repeats a range of frames, `times` times, in one undo step; use it for repeating an animation cycle) |
 | `link_cels`, `unlink_cel` | Share one cel of a layer across frames, or give a frame its own copy |
 | `set_tag`, `remove_tag`, `tween_layer` | Named frame ranges; move a layer over frames |
 | `copy_cel`, `shift_cel` | Copy a cel to another frame or layer, or move its pixels |
@@ -199,7 +204,7 @@ Then ask, for example, "Create a 16x16 4-frame bouncing ball and export it as a 
 Notes:
 - Set the `PIXELARTSTUDIO_MCP_PORT` environment variable to use another port, and update the URL in your client to match.
 - There is no authentication. The server only listens on the loopback interface and refuses requests from browser pages on other origins, but any program on your computer can call it.
-- Tool calls never show dialogs. `new_sprite` and `open_file` refuse to replace a sprite with unsaved changes unless Claude passes `discard_changes`.
+- Tool calls never show dialogs. `new_sprite` and `open_file` refuse to replace a sprite with unsaved changes unless Claude passes `discard_changes`. With `new_tab=false` they replace the active sprite, with the same check. `close_document` refuses an unsaved sprite unless Claude passes `discard`.
 - The app now needs the ASP.NET Core runtime (`Microsoft.AspNetCore.App`) as well as the Windows Desktop runtime.
 
 ## Shortcuts
@@ -222,6 +227,8 @@ Notes:
 | Enter | Place a pasted or moved selection |
 | Ctrl+N / O / S, Ctrl+Shift+S | New / open / save, save as |
 | Ctrl+E | Export |
+| Ctrl+W | Close the tab (asks first if the sprite has unsaved changes) |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+M | 3D model (sprite stack) window |
 | Ctrl+wheel, Ctrl++ / Ctrl+-, Ctrl+0, Ctrl+1 | Zoom around the cursor, zoom in / out, fit, actual size |
 | Ctrl+G | Pixel grid on / off |
@@ -251,8 +258,8 @@ Download `PixelStudio-<version>-x64.msi` from the [Releases](https://github.com/
 To build it yourself (needs the [WiX Toolset](https://wixtoolset.org) CLI with its UI extension, and a Six Labors licence file, see below):
 ```
 wix extension add -g WixToolset.UI.wixext
-dotnet publish src/PixelArtStudio -c Release -r win-x64 --self-contained -p:Version=1.5.0 -p:SixLaborsLicenseFile=<path to sixlabors.lic> -o artifacts/publish
-wix build installer/Package.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=1.5.0 -d PublishDir=<full path to artifacts/publish> -o artifacts/PixelStudio-1.5.0-x64.msi
+dotnet publish src/PixelArtStudio -c Release -r win-x64 --self-contained -p:Version=1.6.0 -p:SixLaborsLicenseFile=<path to sixlabors.lic> -o artifacts/publish
+wix build installer/Package.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=1.6.0 -d PublishDir=<full path to artifacts/publish> -o artifacts/PixelStudio-1.6.0-x64.msi
 ```
 
 The app icon, the splash screen and the installer images were drawn in Pixel Studio. Their sources are in `art/` (`icon-16.pxs`, `icon-32.pxs`, `installer-dialog.pxs`, `installer-banner.pxs`) and `src/PixelArtStudio/Assets/splash.pxs`; open them in the app to see their layers and colour cycles.

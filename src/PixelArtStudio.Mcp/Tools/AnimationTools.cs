@@ -224,9 +224,11 @@ public sealed class AnimationTools(IStudioSession session)
     public async Task<IEnumerable<ContentBlock>> ViewWindPose(
         [Description("Wind rig index.")] int rig,
         [Description("Time within the gust loop in ms. Default 0.")] double time_ms = 0,
-        [Description("Frame shown. Default: the rig's source frame.")] int? frame = null)
+        [Description("Frame shown. Default: the rig's source frame.")] int? frame = null,
+        [Description("Also write the full preview PNG to this absolute .png path (its folder is created).")] string? save_to = null)
     {
         if (!double.IsFinite(time_ms)) throw new McpException("time_ms must be a number.");
+        CheckSavePath(save_to);
         var (pixels, text) = await session.RunAsync(e =>
         {
             var doc = e.Document;
@@ -256,12 +258,8 @@ public sealed class AnimationTools(IStudioSession session)
                           string.Join(", ", tips) + ".");
         });
         int factor = Math.Clamp(512 / Math.Max(pixels.Width, pixels.Height), 1, 16);
-        var png = await Task.Run(() => EncodePng(Compositor.Scale(pixels, factor)));
-        return
-        [
-            new TextContentBlock { Text = text + $" Shown at {factor}x." },
-            ImageContentBlock.FromBytes(png, "image/png"),
-        ];
+        var image = await Task.Run(() => Compositor.Scale(Checkerboard(pixels), factor));
+        return PreviewBlocks(image, text + $" Shown at {factor}x.", save_to);
     }
 
     private static void RefuseWindWork(WindRig rig, SpriteDocument doc)

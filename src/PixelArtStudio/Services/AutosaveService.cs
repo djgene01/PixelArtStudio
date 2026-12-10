@@ -36,6 +36,7 @@ public sealed class AutosaveService
     private long _savedVersion = -1;
     private DateTime _lastSaveUtc = DateTime.UtcNow;
     private bool _saving;
+    private bool _closed;
 
     public AutosaveService(IAutosaveSource source, AppSettings settings)
     {
@@ -76,6 +77,14 @@ public sealed class AutosaveService
         TryDelete(_infoPath);
     }
 
+    /// <summary>The sprite was closed: stops autosaving for good and deletes its recovery copy, even if one is being written.</summary>
+    public void Close()
+    {
+        _closed = true;
+        _timer.Stop();
+        Discard();
+    }
+
     private void Tick()
     {
         if (_saving || !_source.IsDirty || _source.HistoryVersion == _savedVersion || _source.IsBusyEditing) return;
@@ -99,7 +108,8 @@ public sealed class AutosaveService
                 ProjectFile.Save(copy, _projectPath);
                 SafeFile.WriteAllText(_infoPath, JsonSerializer.Serialize(info, JsonOptions));
             });
-            _savedVersion = version;
+            if (_closed) Discard();
+            else _savedVersion = version;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {

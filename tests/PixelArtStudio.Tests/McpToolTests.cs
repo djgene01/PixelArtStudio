@@ -63,13 +63,57 @@ public class McpToolTests : IDisposable
     public async Task Draw_InvalidOpFailsBeforeDrawing()
     {
         var ex = await Assert.ThrowsAsync<McpException>(() =>
-            Drawing.Draw([Op("line", "#FF0000", 0, 0, 7, 0), Op("rect", "red", 0, 0, 1, 1)]));
-        Assert.Contains("ops[1]", ex.Message);
+            Drawing.Draw([Op("line", "#FF0000", 0, 0, 7, 0), Op("rect", "red", 0, 0, 1, 1)], on_error: "abort"));
+        Assert.Contains("op 1 (rect)", ex.Message);
         Assert.True(Cel().IsTransparent());
         Assert.Equal(0, _studio.History.Count);
 
         await Assert.ThrowsAsync<McpException>(() => Drawing.Draw([Op("spray")]));
         await Assert.ThrowsAsync<McpException>(() => Drawing.Draw([Op("line", "#FF0000", 0, 0)]));
+    }
+
+    [Fact]
+    public async Task Draw_SkipDrawsTheValidOpsAsOneUndoStep()
+    {
+        string reply = await Drawing.Draw(
+        [
+            Op("line", "#0000FF", 0, 2, 7, 2),
+            Op("rect", "red", 0, 0, 1, 1),                  // invalid colour
+            Op("rect", "#00FF00", 0, 4, 2, 6),
+        ]);
+
+        Assert.Contains("Drew 2 of 3", reply);
+        Assert.Contains("Skipped 1", reply);
+        Assert.Contains("op 1 (rect)", reply);
+        Assert.Equal(Blue, Cel().Get(3, 2));
+        Assert.Equal(0xFF00FF00u, Cel().Get(0, 5));
+        Assert.Equal(1, _studio.History.Count);
+
+        _studio.Undo();
+        Assert.True(Cel().IsTransparent());
+    }
+
+    [Fact]
+    public async Task Draw_AbortListsEveryInvalidOpAndDrawsNothing()
+    {
+        var ex = await Assert.ThrowsAsync<McpException>(() =>
+            Drawing.Draw([Op("rect", "red", 0, 0, 1, 1), Px(1, 1), Op("spray")], on_error: "abort"));
+
+        Assert.Contains("op 0 (rect)", ex.Message);
+        Assert.Contains("op 2 (spray)", ex.Message);
+        Assert.True(Cel().IsTransparent());
+        Assert.Equal(0, _studio.History.Count);
+    }
+
+    [Fact]
+    public async Task Draw_AllInvalidThrowsWithoutAnUndoStep()
+    {
+        var ex = await Assert.ThrowsAsync<McpException>(() =>
+            Drawing.Draw([Op("spray"), Op("line", "#FF0000", 0, 0)]));
+
+        Assert.Contains("op 0 (spray)", ex.Message);
+        Assert.Contains("op 1 (line)", ex.Message);
+        Assert.Equal(0, _studio.History.Count);
     }
 
     [Fact]
@@ -203,11 +247,11 @@ public class McpToolTests : IDisposable
         await Drawing.Draw([Px(0, 0)]);
         var original = _studio.Document;
 
-        var ex = await Assert.ThrowsAsync<McpException>(() => docs.NewSprite(16, 16));
+        var ex = await Assert.ThrowsAsync<McpException>(() => docs.NewSprite(16, 16, new_tab: false));
         Assert.Contains("unsaved changes", ex.Message);
         Assert.Same(original, _studio.Document);
 
-        await docs.NewSprite(16, 16, frames: 4, discard_changes: true);
+        await docs.NewSprite(16, 16, frames: 4, discard_changes: true, new_tab: false);
         Assert.Equal((16, 16, 4), (_studio.Document.Width, _studio.Document.Height, _studio.Document.Frames.Count));
         Assert.False(_studio.IsDirty);
     }
@@ -248,7 +292,9 @@ public class McpToolTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_dir, "sheet.json")));
 
         await Assert.ThrowsAsync<McpException>(() => docs.Export(gif, "tiff"));
-        await Assert.ThrowsAsync<McpException>(() => docs.Export(Path.Combine(_dir, "missing", "a.png"), "png"));
+        string nested = Path.Combine(_dir, "missing", "a.png");   // the folder does not exist yet: it is created
+        await docs.Export(nested, "png");
+        Assert.True(File.Exists(nested));
     }
 
     [Fact]
@@ -382,7 +428,7 @@ public class McpToolTests : IDisposable
     {
         var studio = new FakeStudio(4096, 4096);
         studio.Document.GetCel(0, 0).Set(4000, 3995, Red);
-        var blocks = (await new ViewTools(studio).ViewFrame(x: 3990, y: 3990, width: 20, height: 10, scale: 1)).ToList();
+        var blocks = (await new ViewTools(studio).ViewFrame(x: 3990, y: 3990, width: 20, height: 10, scale: 1, background: "transparent")).ToList();
 
         var pixels = ImageImporter.LoadPixels(new MemoryStream(Assert.Single(blocks.OfType<ImageContentBlock>()).DecodedData.ToArray()));
         Assert.Equal((20, 10), (pixels.Width, pixels.Height));
@@ -393,12 +439,14 @@ public class McpToolTests : IDisposable
     [Fact]
     public async Task ViewFrame_ShrinksBigSprites()
     {
+        // 3000 px wide: ViewFrame first shrinks to its 2048 px limit (1500 px), then the 1024 px preview cap halves that again.
         var studio = new FakeStudio(3000, 10);
         var blocks = (await new ViewTools(studio).ViewFrame()).ToList();
 
         var pixels = ImageImporter.LoadPixels(new MemoryStream(Assert.Single(blocks.OfType<ImageContentBlock>()).DecodedData.ToArray()));
-        Assert.Equal((1500, 5), (pixels.Width, pixels.Height));
+        Assert.Equal((750, 3), (pixels.Width, pixels.Height));
         Assert.Contains("shrunk to 1/2", Assert.Single(blocks.OfType<TextContentBlock>()).Text);
+        Assert.Contains("sent shrunk to 1/2 (750x3)", Assert.Single(blocks.OfType<TextContentBlock>()).Text);
     }
 
     [Fact]

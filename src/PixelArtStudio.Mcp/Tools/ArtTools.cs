@@ -210,9 +210,11 @@ public sealed class ArtTools(IStudioSession session)
         [Description("Flow lines, each [x0, y0, x1, y1, ...] in canvas pixels, upstream first.")] int[][] strokes,
         [Description("Speed of each stroke, 0.05-20. Default 1 for all.")] double[]? speeds = null,
         [Description("Arrow spacing in canvas pixels, 2-64. Default 6.")] int spacing = 6,
-        [Description("Frame index. Default: the active frame.")] int? frame = null)
+        [Description("Frame index. Default: the active frame.")] int? frame = null,
+        [Description("Also write the full preview PNG to this absolute .png path (its folder is created).")] string? save_to = null)
     {
         if (spacing < 2 || spacing > 64) throw new McpException("spacing must be 2 to 64.");
+        CheckSavePath(save_to);
         var field = BuildField(strokes, speeds, 12, 0, 0, 4);
         var (pixels, f) = await session.RunAsync(e =>
         {
@@ -222,12 +224,10 @@ public sealed class ArtTools(IStudioSession session)
                 throw new McpException($"view_flow_field supports canvases up to {FlowPreview.MaxCanvas} px on the long side.");
             return (Compositor.FlattenRegion(doc, fi, new RectI(0, 0, doc.Width, doc.Height), includeReference: false), fi);
         });
-        var png = await Task.Run(() => EncodePng(FlowPreview.Render(pixels, field, spacing)));
-        return
-        [
-            new TextContentBlock { Text = $"Flow field over frame {f} ({pixels.Width}x{pixels.Height}): {field.GuideCount} guide(s) in cyan, flow arrows every {spacing} px." },
-            ImageContentBlock.FromBytes(png, "image/png"),
-        ];
+        var image = await Task.Run(() => FlowPreview.Render(pixels, field, spacing));
+        return PreviewBlocks(image,
+            $"Flow field over frame {f} ({pixels.Width}x{pixels.Height}): {field.GuideCount} guide(s) in cyan, flow arrows every {spacing} px.",
+            save_to);
     }
 
     private static FlowField BuildField(int[][]? strokes, double[]? speeds, double bandLength, double jitter, int seed, double anisotropy)
@@ -297,7 +297,11 @@ public sealed class ArtTools(IStudioSession session)
     [Description("Turns a picture file into pixel art on a cel: shrinks it to fit the box (keeping its proportions) by averaging, " +
                  "optionally cuts out a plain background, and limits it to a small palette. Use it to start from a reference image " +
                  "instead of drawing a complex subject from memory, then refine the result with draw and view_frame. " +
-                 "Transparent pixels (a removed background) leave the cel unchanged; the rest is placed centred in the canvas. " +
+                 "fit: contain (default) keeps the proportions inside the box; cover keeps the proportions and fills the box, cropping " +
+                 "the overflow; stretch gives the exact box size; none keeps one source pixel per canvas pixel. anchor (default center) " +
+                 "sets where the result sits in the canvas and which part is kept when cropping. x and y place the top-left corner " +
+                 "directly (the overflow past the canvas is cut). upscale false leaves a smaller picture at its size. " +
+                 "Transparent pixels (a removed background) leave the cel unchanged. " +
                  "With set_palette it also replaces the palette (a second undo step), sorted dark to light.")]
     public async Task<string> PixelateImage(
         [Description("Absolute path of a PNG, BMP, GIF or WebP image (the first frame is used).")] string path,
@@ -310,7 +314,13 @@ public sealed class ArtTools(IStudioSession session)
         [Description("How far a pixel's colour may differ from the background colour (0-255 per channel) and still be removed. Default 40.")] int background_tolerance = 40,
         [Description("Replace the palette with the result's colours. Default true; ignored with use_current_palette. Refused when colour cycles exist.")] bool set_palette = true,
         [Description("Frame index. Default: the active frame.")] int? frame = null,
-        [Description("Layer index (0 is the bottom). Default: the active layer.")] int? layer = null)
+        [Description("Layer index (0 is the bottom). Default: the active layer.")] int? layer = null,
+        [Description("How the picture fits the box: contain (default), cover, stretch or none. See the tool description.")] string fit = "contain",
+        [Description("Where the result sits and which part is kept when cropping: top_left, top, top_right, left, center (default), " +
+                     "right, bottom_left, bottom or bottom_right.")] string anchor = "center",
+        [Description("Canvas column of the result's top-left pixel. Default: from anchor. May be negative or past the edge (cut off).")] int? x = null,
+        [Description("Canvas row of the result's top-left pixel. Default: from anchor. May be negative or past the edge (cut off).")] int? y = null,
+        [Description("false: a picture smaller than the box keeps its size instead of being enlarged. Default true.")] bool upscale = true)
     {
         CheckAbsolute(path);
         if (!File.Exists(path)) throw new McpException($"File not found: {path}");
@@ -318,6 +328,10 @@ public sealed class ArtTools(IStudioSession session)
         if (dither is not (0 or 25 or 50 or 75)) throw new McpException($"dither must be 0, 25, 50 or 75 (got {dither}).");
         if (background_tolerance is < 0 or > 255) throw new McpException("background_tolerance must be 0 to 255.");
         if (width is < 1 || height is < 1) throw new McpException("width and height must be at least 1.");
+        if (!ImageFit.TryParseFit(fit, out var fitMode))
+            throw new McpException($"fit must be one of: {ImageFit.FitNames} (got '{fit}').");
+        if (!ImageFit.TryParseAnchor(anchor, out var anchorPosition))
+            throw new McpException($"anchor must be one of: {ImageFit.AnchorNames} (got '{anchor}').");
 
         PixelBuffer source;
         try
@@ -339,34 +353,36 @@ public sealed class ArtTools(IStudioSession session)
         });
         if (use_current_palette && current.Count == 0) throw new McpException("The palette is empty.");
 
-        int boxWidth = Math.Min(width ?? canvasWidth, canvasWidth), boxHeight = Math.Min(height ?? canvasHeight, canvasHeight);
-        double scale = Math.Min((double)boxWidth / source.Width, (double)boxHeight / source.Height);
-        int w = Math.Clamp((int)Math.Round(source.Width * scale), 1, boxWidth), h = Math.Clamp((int)Math.Round(source.Height * scale), 1, boxHeight);
+        var plan = ImageFit.Compute(source.Width, source.Height, width, height, canvasWidth, canvasHeight, fitMode, anchorPosition, x, y, upscale);
+        if (plan.Crop.Width == 0 || plan.Crop.Height == 0)
+            throw new McpException($"The picture would land entirely outside the {canvasWidth}x{canvasHeight} canvas. Check x and y.");
 
         int removed = 0;
         var (result, palette) = await Task.Run(() =>
         {
-            var image = Pixelate.Shrink(source, w, h);
-            if (remove_background) removed = Pixelate.RemoveBackground(image, background_tolerance);
+            var shrunk = plan.ShrinkWidth == source.Width && plan.ShrinkHeight == source.Height
+                ? source : Pixelate.Shrink(source, plan.ShrinkWidth, plan.ShrinkHeight);
+            if (remove_background) removed = Pixelate.RemoveBackground(shrunk, background_tolerance);
+            var image = ImageFit.Crop(shrunk, plan.Crop);
             var colors = use_current_palette ? current : Pixelate.BuildPalette(image, max_colors);
             if (colors.Count == 0) throw new McpException("The picture has no visible pixels.");
             return (image, Pixelate.Remap(image, colors, dither));
         });
 
-        int x0 = (canvasWidth - w) / 2, y0 = (canvasHeight - h) / 2;
+        int w = result.Width, h = result.Height, x0 = plan.CanvasX, y0 = plan.CanvasY;
         return await session.RunAsync(e =>
         {
             RefuseLocked(e, l);
             int painted = 0;
             e.EditCel("Pixelate image", f, l, (cel, recorder) =>
             {
-                for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
+                for (int cy = 0; cy < h; cy++)
+                for (int cx = 0; cx < w; cx++)
                 {
-                    uint p = result.Pixels[y * w + x];
+                    uint p = result.Pixels[cy * w + cx];
                     if (p >> 24 == 0) continue;
-                    recorder.BeforeWrite(x0 + x, y0 + y);
-                    cel.Set(x0 + x, y0 + y, p);
+                    recorder.BeforeWrite(x0 + cx, y0 + cy);
+                    cel.Set(x0 + cx, y0 + cy, p);
                     painted++;
                 }
             });

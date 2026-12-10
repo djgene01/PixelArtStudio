@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using PixelArtStudio.Core.Drawing;
 using PixelArtStudio.Core.History;
 using PixelArtStudio.Core.Model;
+using PixelArtStudio.Mcp;
 using PixelArtStudio.Services;
 using PixelArtStudio.Tools;
 using Sel = PixelArtStudio.Core.Drawing.Selection;
@@ -20,9 +21,12 @@ namespace PixelArtStudio.ViewModels;
 /// Editor state: the document, history, active frame/layer, colours and tool settings. It is also the
 /// <see cref="IToolContext"/> tools draw through, and feeds the canvas via <see cref="ComposeInto"/>.
 /// </summary>
-public sealed partial class MainViewModel : ObservableObject, IToolContext, IAutosaveSource
+public sealed partial class MainViewModel : ObservableObject, IToolContext
 {
     public static readonly double[] ZoomLevels = [0.125, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+
+    /// <summary>Most sprites open at once (tabs).</summary>
+    public const int MaxOpenDocuments = DocumentTabs.MaxOpen;
 
     /// <summary>Largest on-screen canvas size in DIPs; limits zoom on big sprites.</summary>
     private const int MaxDisplaySize = 32768;
@@ -34,7 +38,7 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext, IAut
     private const int ThumbnailSize = 256;
 
     private readonly DialogService _dialogs;
-    private readonly AutosaveService? _autosave;
+    private readonly AppSettings _settings;
     private readonly Dictionary<ToolKind, ITool> _tools;
     private readonly DispatcherTimer _playTimer = new();
     private readonly DispatcherTimer _previewTimer = new();
@@ -44,13 +48,13 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext, IAut
     /// <summary>Full-size flattened frames for onion skin, built on demand.</summary>
     private readonly Dictionary<int, BitmapSource> _onionCache = [];
 
+    // Per-tab state lives in DocumentSession; these fields hold the active tab's copy (see ShowSession / ParkActive).
     private int _activeFrame;
     private int _activeLayer;
     private double _zoom = 8;
     private int _brushSize = 1;
     private uint _primary = 0xFF000000;
     private uint _secondary = 0xFFFFFFFF;
-    private string _documentName = "Untitled";
     private bool _syncingLists;
     private int _previewFrame;
 
@@ -79,22 +83,15 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext, IAut
             new DitherTool(), new GradientTool(), new TextTool(), new FlowTool(), new BoneTool(),
         }.ToDictionary(t => t.Kind);
 
-        History.Changed += (_, _) =>
-        {
-            OnPropertyChanged(nameof(IsDirty));
-            OnPropertyChanged(nameof(Title));
-            UndoCommand.NotifyCanExecuteChanged();
-            RedoCommand.NotifyCanExecuteChanged();
-        };
-
         _playTimer.Tick += OnPlayTick;
         _previewTimer.Tick += OnPreviewTick;
         _cycleTimer.Tick += OnCycleTick;
         foreach (string path in RecentFiles.Load()) RecentFilePaths.Add(path);
-        _autosave = new AutosaveService(this, AppSettings.Load());
+        _settings = AppSettings.Load();
 
-        Document = SpriteDocument.Create(32, 32);
-        LoadDocument(Document, null, "Untitled");
+        ActiveSession = NewSession(SpriteDocument.Create(32, 32), null, "Untitled");
+        Sessions.Add(ActiveSession);
+        ShowSession(ActiveSession);
         _previewTimer.Interval = TimeSpan.FromMilliseconds(100);
         _previewTimer.Start();
     }
@@ -105,8 +102,30 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext, IAut
     /// <summary>Raised when only overlays (selection marquee) changed.</summary>
     public event Action? OverlayChanged;
 
-    public SpriteDocument Document { get; private set; }
-    public UndoStack History { get; } = new(100);
+    // ---- Open documents (tabs) ----
+
+    /// <summary>Every open sprite, in tab order. Only the <see cref="ActiveSession"/> is shown in the editor.</summary>
+    public ObservableCollection<DocumentSession> Sessions { get; } = [];
+
+    /// <summary>The sprite the editor works on. The other tabs keep their state in their sessions.</summary>
+    public DocumentSession ActiveSession { get; private set; } = null!;
+
+    private int _lastSessionId;
+
+    /// <summary>Shown when a sprite cannot open because the tab limit is reached.</summary>
+    public string TabLimitMessage => $"{MaxOpenDocuments} sprites are already open. Close one first.";
+
+    /// <summary>
+    /// True when a new sprite can open: the limit is not reached, or the only tab is a blank untitled sprite, which
+    /// the new one replaces.
+    /// </summary>
+    public bool CanOpenDocument => CanReplaceActive || Sessions.Count < MaxOpenDocuments;
+
+    private bool CanReplaceActive => Sessions.Count == 1 &&
+        DocumentTabs.IsBlankUntitled(ActiveSession.Document, ActiveSession.Name, ActiveSession.FilePath, ActiveSession.IsDirty, ActiveSession.History);
+
+    public SpriteDocument Document => ActiveSession.Document;
+    public UndoStack History => ActiveSession.History;
 
     public ObservableCollection<FrameViewModel> Frames { get; } = [];
 
@@ -119,9 +138,17 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext, IAut
 
     // ---- Document / status ----
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Title))]
-    private string? _filePath;
+    /// <summary>The active sprite's file, or null for one not saved yet (stored on its session).</summary>
+    public string? FilePath
+    {
+        get => ActiveSession.FilePath;
+        private set
+        {
+            ActiveSession.FilePath = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(Title));
+        }
+    }
 
     [ObservableProperty]
     private string _statusMessage = "Ready";
@@ -133,8 +160,8 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext, IAut
     private bool _isBusy;
 
     public bool IsDirty => History.IsDirty;
-    public string DocumentName => _documentName;
-    public string Title => $"{_documentName}{(IsDirty ? " *" : "")} - PixelArtStudio";
+    public string DocumentName => ActiveSession.Name;
+    public string Title => $"{DocumentName}{(IsDirty ? " *" : "")} - PixelArtStudio";
     public string SizeText => $"{Document.Width} x {Document.Height} px";
     public string ZoomText => $"{Zoom * 100:0.#}%";
     public string FrameText => $"Frame {_activeFrame + 1} / {Document.Frames.Count}";
@@ -807,37 +834,184 @@ public sealed partial class MainViewModel : ObservableObject, IToolContext, IAut
         StatusMessage = entry != null ? $"{verb}: {entry.Name}" : verb;
     }
 
-    private void LoadDocument(SpriteDocument doc, string? path, string name)
+    /// <summary>A new tab for a sprite, with its own undo history and autosave.</summary>
+    private DocumentSession NewSession(SpriteDocument doc, string? path, string name)
+    {
+        var session = new DocumentSession(++_lastSessionId, doc, path, name, _settings);
+        session.BusyProbe = () => ReferenceEquals(ActiveSession, session) &&
+            (IsBusy || _strokeTool != null || _floating != null || _recorder != null);
+        session.Report = message =>
+        {
+            if (ReferenceEquals(ActiveSession, session)) StatusMessage = message;
+        };
+        session.History.Changed += (_, _) =>
+        {
+            if (ReferenceEquals(ActiveSession, session)) OnHistoryChanged();
+        };
+        return session;
+    }
+
+    private void OnHistoryChanged()
+    {
+        OnPropertyChanged(nameof(IsDirty));
+        OnPropertyChanged(nameof(Title));
+        UndoCommand.NotifyCanExecuteChanged();
+        RedoCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// Opens a sprite in a new tab and makes it active. The only tab, when it is a blank untitled sprite, is replaced
+    /// instead. Callers check <see cref="CanOpenDocument"/> first.
+    /// </summary>
+    public DocumentSession OpenInNewSession(SpriteDocument doc, string? path, string name)
+    {
+        if (CanReplaceActive) return ReplaceActiveDocument(doc, path, name);
+        if (Sessions.Count >= MaxOpenDocuments) throw new InvalidOperationException(TabLimitMessage);
+        ParkActive();
+        var session = NewSession(doc, path, DocumentTabs.UniqueName(name, Sessions.Select(s => s.Name)));
+        Sessions.Add(session);
+        ShowSession(session);
+        return session;
+    }
+
+    /// <summary>Replaces the active sprite in its tab, with a fresh undo history. Unsaved changes are the caller's concern.</summary>
+    public DocumentSession ReplaceActiveDocument(SpriteDocument doc, string? path, string name)
+    {
+        _strokeTool?.End(this);     // ends the old sprite's stroke before its document is swapped out
+        _strokeTool = null;
+        var session = ActiveSession;
+        session.Autosave.Discard();
+        session.History.Clear();
+        session.Document = doc;
+        session.FilePath = path;
+        session.Name = DocumentTabs.UniqueName(name, Sessions.Where(s => !ReferenceEquals(s, session)).Select(s => s.Name));
+        session.ActiveFrame = 0;
+        session.ActiveLayer = doc.Layers.Count - 1;
+        session.PreviewFrame = 0;
+        session.PlaybackTag = null;
+        session.Selection = null;
+        session.Zoom = null;
+        session.CyclePreview = false;
+        session.ShowCycleSlots = false;
+        session.FlowStrokes = [];
+        session.BoneStrokes = [];
+        ShowSession(session);
+        return session;
+    }
+
+    /// <summary>Makes another open tab the active one. Both tabs keep their undo history and view state.</summary>
+    public void ActivateSession(DocumentSession session)
+    {
+        if (ReferenceEquals(session, ActiveSession) || !Sessions.Contains(session)) return;
+        ParkActive();
+        ShowSession(session);
+    }
+
+    /// <summary>Asks to save a tab with unsaved changes, then closes it. Returns false when the user cancelled.</summary>
+    public bool CloseSession(DocumentSession session)
+    {
+        if (!Sessions.Contains(session)) return true;
+        // The save prompt works on the shown sprite, so only a dirty tab is brought forward; a clean one closes in place.
+        if (session.IsDirty)
+        {
+            ActivateSession(session);
+            if (!ConfirmDiscardChanges()) return false;
+        }
+        RemoveSession(session);
+        return true;
+    }
+
+    /// <summary>
+    /// Before the window closes: asks about every sprite with unsaved changes, one tab at a time. Returns false when
+    /// the user cancelled.
+    /// </summary>
+    public bool ConfirmCloseAll()
+    {
+        foreach (var session in Sessions.ToList())
+        {
+            if (!session.IsDirty) continue;
+            ActivateSession(session);
+            if (!ConfirmDiscardChanges()) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Removes a tab without asking (the caller has checked for unsaved changes). Closing the active tab shows a
+    /// neighbour; closing the last one opens a blank untitled sprite.
+    /// </summary>
+    public void RemoveSession(DocumentSession session)
+    {
+        int index = Sessions.IndexOf(session);
+        if (index < 0) return;
+        bool wasActive = ReferenceEquals(session, ActiveSession);
+        if (wasActive) FinishPendingEdits();
+        session.Autosave.Close();
+        Sessions.RemoveAt(index);
+
+        if (Sessions.Count == 0)
+        {
+            var blank = NewSession(SpriteDocument.Create(32, 32), null, "Untitled");
+            Sessions.Add(blank);
+            ShowSession(blank);
+        }
+        else if (wasActive)
+        {
+            ShowSession(Sessions[Math.Min(index, Sessions.Count - 1)]);
+        }
+    }
+
+    /// <summary>Copies the active tab's editor state into its session, so it can be shown again.</summary>
+    private void ParkActive()
     {
         StopPlayback();
-        CyclePreview = false;
-        _flowStrokes.Clear();
-        _boneStrokes.Clear();
-        _strokeTool?.End(this);
+        FinishPendingEdits();
+        if (_recorder != null) CancelStroke();
+        var session = ActiveSession;
+        session.ActiveFrame = _activeFrame;
+        session.ActiveLayer = _activeLayer;
+        session.PreviewFrame = _previewFrame;
+        session.PlaybackTag = _playbackTag;
+        session.Selection = _selection;
+        session.Zoom = Zoom;
+        session.CyclePreview = CyclePreview;
+        session.ShowCycleSlots = ShowCycleSlots;
+        session.FlowStrokes = _flowStrokes;
+        session.BoneStrokes = _boneStrokes;
+    }
+
+    /// <summary>Shows a tab: its sprite, undo history and view state, with the lists, canvas and title refreshed.</summary>
+    private void ShowSession(DocumentSession session)
+    {
+        SessionShowing?.Invoke(session);
+        StopPlayback();
         _strokeTool = null;
         _floating = null;
         _recorder = null;
         _displayOverride = null;
         _overlay = null;
         _overlayBounds = null;
-        _selection = null;
         _onionCache.Clear();
         ClearSwatchSelection();
+        _slotViewCycle = -1;
 
-        Document = doc;
-        _documentName = name;
-        FilePath = path;
-        _activeFrame = 0;
-        _activeLayer = doc.Layers.Count - 1;
-        _previewFrame = 0;
-        _playbackTag = null;
-        History.Clear();
-        _autosave?.Discard();
-        Zoom = FitZoom();
+        ActiveSession = session;
+        foreach (var tab in Sessions) tab.IsActive = ReferenceEquals(tab, session);
+        _activeFrame = session.ActiveFrame;
+        _activeLayer = session.ActiveLayer;
+        _previewFrame = session.PreviewFrame;
+        _playbackTag = session.PlaybackTag;
+        _selection = session.Selection;
+        _flowStrokes = session.FlowStrokes;
+        _boneStrokes = session.BoneStrokes;
+        CyclePreview = session.CyclePreview;
+        ShowCycleSlots = session.ShowCycleSlots;
+        Zoom = session.Zoom ?? FitZoom();
         SyncLists(thumbnails: true);
-        AnnounceCycleWarnings();
+        UndoCommand.NotifyCanExecuteChanged();
+        RedoCommand.NotifyCanExecuteChanged();
+        SessionShown?.Invoke(session);
     }
-
     /// <summary>The largest zoom level at which the whole canvas fits the workspace.</summary>
     private double FitZoom()
     {
